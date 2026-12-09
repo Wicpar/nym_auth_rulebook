@@ -71,5 +71,9 @@
       "label": "device"
     }
   },
-  "sessions": {}
+  "sessions": {},
+  "breaks": [
+    "issuer rule 2",
+    "issuer rule 3"
+  ]
 }

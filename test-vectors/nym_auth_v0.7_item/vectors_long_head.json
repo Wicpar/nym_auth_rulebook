@@ -41,5 +41,8 @@
       "label": "device"
     }
   },
-  "sessions": {}
+  "sessions": {},
+  "breaks": [
+    "issuer rule 1"
+  ]
 }

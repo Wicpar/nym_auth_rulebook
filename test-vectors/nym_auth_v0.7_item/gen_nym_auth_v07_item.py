@@ -12,13 +12,24 @@ Honest credentials:
   item_reordered    docType eu.europa.ec.eudi.nym_auth.1. Other MSO, validityInfo, deviceKey and item
                     key orders, expectedUpdate, 32-byte random, non-sequential digestIDs, psc of 32
                     zero bytes, device key with odd y. Shortest heads.
-  pid               docType eu.europa.ec.eudi.pid.1. Its own data elements beside bsc and psc.
+  pid               docType eu.europa.ec.eudi.pid.1. Its own data elements beside bsc and psc. The
+                    device key holds y as a 32-byte byte string.
 Credentials of the cheat vectors (bytes an issuer signs; the holder chose some values):
   cheat_psc_as_bsc  item layout. The holder sent a bsc commitment over its own key as its psc.
   cheat_portrait    pid. The holder-supplied portrait embeds an identifier "bsc" and a commitment.
   cheat_decoy       decoy-digest layout. The holder sent the digest of a fake bsc item as its psc.
   foreign_bsc       pid with a second bsc item, holder-chosen, in the namespace org.example.loyalty.
   long_head         item_iso with a 2-byte head on the key "validUntil", which ISO/IEC 18013-5 forbids.
+Credentials of the non-vectors. Each breaks one issuer rule of the item layout, which closes the case:
+  protected_header  the protected header holds "validUntil" and a later tdate (issuer rule 6).
+  kid_windows       pid whose deviceKey holds a holder-chosen kid: the digests of a fake bsc item and
+                    a fake psc item (issuer rule 5).
+  kid_validUntil    item_iso whose deviceKey kid holds 6A 'validUntil' C0 74 and a later date (rule 5).
+  two_holder_digests  a membership credential with two wallet-supplied value digests (rule 5).
+  indefinite_key    pid whose portrait item spells its key elementIdentifier with indefinite length,
+                    and whose holder-supplied portrait holds an identifier "bsc" and a commitment (rule 1).
+  other_type        a loyalty credential of the same issuer whose bsc commits to another seed and to
+                    a birth date that the holder declared (rule 8).
 
 Files:
   vectors_<name>.json, issuer_signed_<name>.cbor, mso_<name>.cbor     every credential
@@ -224,21 +235,22 @@ def rnd_for(cred, ident, n):
 
 VALIDITY = {"signed": "2026-10-27T00:00:00Z", "validFrom": "2026-10-27T00:00:00Z", "validUntil": "2027-10-27T00:00:00Z"}
 
-def iso_mso(doc_type, value_digests, dev, validity):
+def iso_mso(doc_type, value_digests, dev, validity, y_form="bool", key_extra=()):
     dx, dy = xy(dev.public_key())
+    y_value = bool(dy[-1] & 1) if y_form == "bool" else dy
     vinfo = [(k, Tg(0, Tx(v))) for k, v in validity.items()]
     return enc(Mp([
         ("version", "1.0"),
         ("digestAlgorithm", "SHA-256"),
         ("valueDigests", Mp([(ns, Mp([(d, Bs(dg)) for d, dg in digs])) for ns, digs in value_digests])),
-        ("deviceKeyInfo", {"deviceKey": {1: 2, -1: 1, -2: dx, -3: bool(dy[-1] & 1)}}),
+        ("deviceKeyInfo", {"deviceKey": Mp([(1, 2), (-1, 1), (-2, dx), (-3, y_value)] + list(key_extra))}),
         ("docType", doc_type),
         ("validityInfo", Mp(vinfo)),
     ]))
 
-def finish(cname, doc_type, mso, name_spaces, dev, honest=True, layout="item", extra=None):
+def finish(cname, doc_type, mso, name_spaces, dev, honest=True, layout="item", extra=None, protected=None):
     payload = enc(tag24(mso))
-    prot = enc({1: -7})
+    prot = enc(protected if protected is not None else {1: -7})
     S = enc(["Signature1", prot, b"", payload])
     sig = sign(ds_key, S)
     issuer_auth = [prot, {33: ds_der}, payload, sig]
@@ -284,12 +296,18 @@ CREDENTIALS = {
     "item_iso": "docType eu.europa.ec.eudi.nym_auth.1; MSO keys in the ISO/IEC 18013-5 CDDL order; shortest heads.",
     "item_reordered": ("docType eu.europa.ec.eudi.nym_auth.1; other MSO, validityInfo, deviceKey and item key orders; "
                        "expectedUpdate; 32-byte random; psc is 32 zero bytes; device key with odd y; shortest heads."),
-    "pid": "docType eu.europa.ec.eudi.pid.1 with its own data elements beside bsc and psc.",
+    "pid": "docType eu.europa.ec.eudi.pid.1 with its own data elements beside bsc and psc; y as a 32-byte bstr.",
     "cheat_psc_as_bsc": "item layout; the holder sent a bsc commitment over its own key and birth date as its psc.",
     "cheat_portrait": "pid; the holder-supplied portrait embeds the bytes 'elementIdentifier' 63 'bsc' and a bsc commitment.",
     "cheat_decoy": "decoy-digest layout; the holder sent the digest of a fake bsc item as its psc.",
     "foreign_bsc": "pid; a second bsc item, with a holder-chosen value, in the namespace org.example.loyalty.",
     "long_head": "as item_iso, with the head 78 0A on the key 'validUntil': no shortest head, so no ISO/IEC 18013-5 encoding.",
+    "protected_header": "as item_iso; the protected header holds 'validUntil' and a later tdate. Breaks issuer rule 6.",
+    "kid_windows": "pid; the deviceKey holds a kid that the holder chose: the digests of a fake bsc and a fake psc item. Breaks issuer rule 5.",
+    "kid_validUntil": "as item_iso; the deviceKey holds a kid that the holder chose: 6A 'validUntil' C0 74 and a later date. Breaks issuer rule 5.",
+    "two_holder_digests": "a membership credential with two value digests that the wallet supplied. Breaks issuer rule 5.",
+    "indefinite_key": "pid; the portrait item spells its key elementIdentifier with indefinite length. Breaks issuer rule 1.",
+    "other_type": "a loyalty credential whose bsc commits to another seed and a declared birth date. Breaks issuer rule 8.",
 }
 
 def openings(private):
@@ -370,7 +388,7 @@ pid_its = pid_items("pid")
 it_b = item(5, rnd_for("pid", "bsc", 32), "bsc", bsc)
 it_p = item(6, rnd_for("pid", "psc", 32), "psc", psc_real)
 mso = iso_mso(PID_DOCTYPE, [(PID_NS, [(n, sha256(i)) for n, i in enumerate(pid_its)]),
-                            (NS, [(5, sha256(it_b)), (6, sha256(it_p))])], dev_even, PID_VALIDITY)
+                            (NS, [(5, sha256(it_b)), (6, sha256(it_p))])], dev_even, PID_VALIDITY, y_form="bstr")
 built["pid"] = finish("pid", PID_DOCTYPE, mso, [(PID_NS, pid_its), (NS, [it_b, it_p])], dev_even,
                       extra=honest_extra(psc_real, True))
 items_of["pid"] = (it_b, it_p)
@@ -414,7 +432,7 @@ mso = iso_mso(PID_DOCTYPE, [(PID_NS, [(n, sha256(i)) for n, i in enumerate(fb_it
                             (NS, [(5, sha256(it_b)), (6, sha256(it_p))]), (LOYALTY_NS, [(9, sha256(it_f))])],
               dev_even, PID_VALIDITY)
 built["foreign_bsc"] = finish("foreign_bsc", PID_DOCTYPE, mso, [(PID_NS, fb_its), (NS, [it_b, it_p]), (LOYALTY_NS, [it_f])],
-                              dev_even, honest=False)
+                              dev_even, honest=False, extra={"breaks": ["issuer rule 2", "issuer rule 3"]})
 items_of["foreign_bsc"] = (it_b, it_p, it_f)
 
 # long_head: item_iso with the head 78 0A on the key "validUntil"
@@ -429,8 +447,73 @@ mso = enc(Mp([
     ("validityInfo", Mp([("signed", Tg(0, Tx(VALIDITY["signed"]))), ("validFrom", Tg(0, Tx(VALIDITY["validFrom"]))),
                          (Tx("validUntil", 1), Tg(0, Tx(VALIDITY["validUntil"])))])),
 ]))
-built["long_head"] = finish("long_head", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False)
+built["long_head"] = finish("long_head", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False,
+                            extra={"breaks": ["issuer rule 1"]})
 items_of["long_head"] = (it_b, it_p)
+
+# ---------------------------------------------------------------- credentials of the non-vectors
+FORGED_UNTIL = "2099-12-31T23:59:59Z"
+MEM_DOCTYPE, LOY_DOCTYPE = "org.example.membership.1", "org.example.loyalty.1"
+
+def nym_pair(cname, n=16, ids=(0, 1), bsc_value=bsc, psc_value=psc_real):
+    return (item(ids[0], rnd_for(cname, "bsc", n), "bsc", bsc_value), item(ids[1], rnd_for(cname, "psc", n), "psc", psc_value))
+
+# protected_header: issuer rule 6
+it_b, it_p = nym_pair("protected_header")
+mso = iso_mso(NYM_DOCTYPE, [(NS, [(0, sha256(it_b)), (1, sha256(it_p))])], dev_even, VALIDITY)
+built["protected_header"] = finish("protected_header", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False,
+                                   protected=Mp([(1, -7), ("validUntil", Tg(0, Tx(FORGED_UNTIL)))]),
+                                   extra={"breaks": ["issuer rule 6"]})
+items_of["protected_header"] = (it_b, it_p)
+
+# kid_windows: issuer rule 5
+fake_kb = item(0, rnd_for("kid_windows", "fake bsc", 16), "bsc", bsc_cheat)
+fake_kp = item(1, rnd_for("kid_windows", "fake psc", 16), "psc", psc_real)
+kw_its = pid_items("kid_windows")
+it_b, it_p = nym_pair("kid_windows", 32, (5, 6))
+mso = iso_mso(PID_DOCTYPE, [(PID_NS, [(n, sha256(i)) for n, i in enumerate(kw_its)]),
+                            (NS, [(5, sha256(it_b)), (6, sha256(it_p))])], dev_even, PID_VALIDITY, y_form="bstr",
+              key_extra=[(2, sha256(fake_kb) + sha256(fake_kp))])
+built["kid_windows"] = finish("kid_windows", PID_DOCTYPE, mso, [(PID_NS, kw_its), (NS, [it_b, it_p])], dev_even,
+                              honest=False, extra={"breaks": ["issuer rule 5"]})
+items_of["kid_windows"] = (it_b, it_p, fake_kb, fake_kp)
+
+# kid_validUntil: issuer rule 5
+KID_UNTIL = b"\x6avalidUntil\xc0\x74" + FORGED_UNTIL.encode()
+it_b, it_p = nym_pair("kid_validUntil")
+mso = iso_mso(NYM_DOCTYPE, [(NS, [(0, sha256(it_b)), (1, sha256(it_p))])], dev_even, VALIDITY, key_extra=[(2, KID_UNTIL)])
+built["kid_validUntil"] = finish("kid_validUntil", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False,
+                                 extra={"breaks": ["issuer rule 5"]})
+items_of["kid_validUntil"] = (it_b, it_p)
+
+# two_holder_digests: issuer rule 5; the wallet supplied both value digests, which have no data element
+fake_mb = item(1, rnd_for("two_holder_digests", "fake bsc", 16), "bsc", bsc_cheat)
+fake_mp = item(2, rnd_for("two_holder_digests", "fake psc", 16), "psc", psc_real)
+mso = iso_mso(MEM_DOCTYPE, [(MEM_DOCTYPE, [(1, sha256(fake_mb)), (2, sha256(fake_mp))])], dev_even, VALIDITY)
+built["two_holder_digests"] = finish("two_holder_digests", MEM_DOCTYPE, mso, [], dev_even, honest=False, layout="no nym_auth",
+                                     extra={"breaks": ["issuer rule 5"],
+                                            "wallet_supplied_digests": [H(sha256(fake_mb)), H(sha256(fake_mp))]})
+items_of["two_holder_digests"] = (fake_mb, fake_mp)
+
+# indefinite_key: issuer rule 1 on every item
+port_ind = enc(tag24(enc(Mp([("digestID", 5), ("random", rnd_for("indefinite_key", "portrait", 32)),
+                             (Raw(b"\x7f\x67element\x6aIdentifier\xff"), "portrait"), ("elementValue", Bs(PORTRAIT))]))))
+ik_its = pid_items("indefinite_key") + [port_ind]
+it_b, it_p = nym_pair("indefinite_key", 32, (5, 6))
+mso = iso_mso(PID_DOCTYPE, [(PID_NS, [(n, sha256(i)) for n, i in enumerate(ik_its)]),
+                            (NS, [(5, sha256(it_b)), (6, sha256(it_p))])], dev_even, PID_VALIDITY, y_form="bstr")
+built["indefinite_key"] = finish("indefinite_key", PID_DOCTYPE, mso, [(PID_NS, ik_its), (NS, [it_b, it_p])], dev_even,
+                                 honest=False, extra={"breaks": ["issuer rule 1"]})
+items_of["indefinite_key"] = (it_b, it_p, port_ind)
+
+# other_type: issuer rule 8; another seed and a birth date that the holder declared
+other_seed, other_birth_date = bytes(range(0x40, 0x50)), "1990-01-01"
+it_b, it_p = nym_pair("other_type", bsc_value=commit_b(other_seed, other_birth_date), psc_value=bytes(32))
+mso = iso_mso(LOY_DOCTYPE, [(NS, [(0, sha256(it_b)), (1, sha256(it_p))])], dev_even, VALIDITY)
+built["other_type"] = finish("other_type", LOY_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False,
+                             extra={"breaks": ["issuer rule 8"],
+                                    "bsc_opening": {"secret_seed": H(other_seed), "birth_date": other_birth_date}})
+items_of["other_type"] = (it_b, it_p)
 
 # ---------------------------------------------------------------- statement instances
 def text_offset(buf, needle):
@@ -441,13 +524,13 @@ def date_position(S, label_and_date):
     """Offset of the 20 date characters at the end of the unique byte string label_and_date."""
     return text_offset(S, label_and_date) + len(label_and_date) - 20
 
-def honest_positions(cname, S, it_b, it_p, dev, labels):
+def honest_positions(cname, S, it_b, it_p, dev, labels, value=bsc):
     dx = xy(dev.public_key())[0]
     return {"bsc_digest": text_offset(S, sha256(it_b)), "psc_digest": text_offset(S, sha256(it_p)),
             "device_key_x": text_offset(S, dx),
             "validFrom": date_position(S, labels["validFrom"]), "validUntil": date_position(S, labels["validUntil"]),
             "bsc_identifier": text_offset(it_b, b"elementIdentifier") + 18,
-            "bsc_value": text_offset(it_b, bsc),
+            "bsc_value": text_offset(it_b, value),
             "psc_identifier": text_offset(it_p, b"elementIdentifier") + 18}
 
 def shortest_labels(validity):
@@ -464,33 +547,40 @@ LABELS = {
     "foreign_bsc": shortest_labels(PID_VALIDITY),
     "long_head": {"validFrom": b"\x69validFrom\xc0\x74" + VALIDITY["validFrom"].encode(),
                   "validUntil": b"\x78\x0avalidUntil\xc0\x74" + VALIDITY["validUntil"].encode()},
+    "protected_header": shortest_labels(VALIDITY),
+    "kid_windows": shortest_labels(PID_VALIDITY),
+    "kid_validUntil": shortest_labels(VALIDITY),
+    "two_holder_digests": shortest_labels(VALIDITY),
+    "indefinite_key": shortest_labels(PID_VALIDITY),
+    "other_type": shortest_labels(VALIDITY),
 }
 
-def public(cname, proof_time, rng, seed, channel="redirect"):
+def public(cname, proof_time, rng, seed, channel="redirect", doc_type=None):
     b = built[cname]
+    doc_type = doc_type or b["doc_type"]
     E, C_ = age_bounds(dt.date.fromisoformat(proof_time[:10]), rng)
     h = h_of(SSC, vi)
-    _, msg = device_message(channel, b["doc_type"])
+    _, msg = device_message(channel, doc_type)
     return {"issuer_certificate": H(ds_der), "proof_time": proof_time, "range": rng, "E": E, "C": C_,
             "config": SSC, "verifier_id": verifier_id, "H": H(h), "pseudonym": H(nym_aes(seed, h)),
-            "channel": channel, "session": SESSION_INPUTS[channel], "doc_type": b["doc_type"], "e2": H(sha256(msg))}
+            "channel": channel, "session": SESSION_INPUTS[channel], "doc_type": doc_type, "e2": H(sha256(msg))}
 
-def witness(cname, positions, seed, bdate, it_b, it_p, S_buffer=None, x=None, y=None, channel="redirect"):
+def witness(cname, positions, seed, bdate, it_b, it_p, S_buffer=None, x=None, y=None, channel="redirect", doc_type=None):
     b = built[cname]
     dev = b["dev"]
     dx, dy = xy(dev.public_key())
-    _, msg = device_message(channel, b["doc_type"])
+    _, msg = device_message(channel, doc_type or b["doc_type"])
     return {"secret_seed": H(seed), "birth_date": bdate,
             "sig_structure": H(S_buffer if S_buffer is not None else b["S"]), "sig_structure_length": len(b["S"]),
             "issuer_signature": H(b["sig"]), "bsc_item": H(it_b), "psc_item": H(it_p), "positions": positions,
             "device_key_y": H(y if y is not None else dy), "device_signature": H(sign(dev, msg))}
 
 instances = []
-def add(name, cname, description, pub, wit, outcome, check=None, note=None):
+def add(name, cname, description, pub, wit, outcome, check=None, note=None, closed_by=None):
     e = {"name": name, "credential": cname, "description": description, "public": pub, "witness": wit,
          "expected": {"outcome": outcome}}
     if check: e["expected"]["check"] = check
-    if note: e["expected"]["non_vector"] = note
+    if note: e["expected"]["non_vector"] = note; e["expected"]["closed_by"] = closed_by
     instances.append(e)
 
 for cname, channel in (("item_iso", "redirect"), ("item_reordered", "dcapi"), ("pid", "redirect")):
@@ -584,8 +674,56 @@ pos.update(bsc_digest=text_offset(S, sha256(it_f)), bsc_identifier=text_offset(i
            bsc_value=text_offset(it_f, bsc_cheat))
 add("foreign_namespace_bsc", cn, "The bsc read points at a bsc item in org.example.loyalty whose value the holder chose.",
     public(cn, PROOF_TIME, "18+", cheat_seed), witness(cn, pos, cheat_seed, cheat_birth_date, it_f, it_p), "accept",
-    note=("The statement reads no namespace and accepts. The issuer rule closes the case: an issuer trusted for "
-          "nym_auth signs no bsc value that it did not compute under the rulebook."))
+    note=("The statement reads no namespace and accepts. Issuer rule 3 closes the case: a listed issuer signs no "
+          "bsc value that it did not compute under the rulebook."), closed_by="issuer rule 3")
+
+# non-vectors: each credential breaks one issuer rule, and the statement accepts
+def non_vector(name, cname, description, rule, note, proof_time=PROOF_TIME, rng="18+", seed=cheat_seed, bdate=cheat_birth_date,
+               doc_type=None, it_b=None, it_p=None, value=bsc, **moved):
+    S = built[cname]["S"]
+    pos = honest_positions(cname, S, items_of[cname][0], items_of[cname][1], built[cname]["dev"], LABELS[cname], value)
+    it_b, it_p = it_b or items_of[cname][0], it_p or items_of[cname][1]
+    pos.update(moved)
+    add(name, cname, description, public(cname, proof_time, rng, seed, doc_type=doc_type),
+        witness(cname, pos, seed, bdate, it_b, it_p, doc_type=doc_type), "accept", note=note, closed_by=rule)
+
+S = built["protected_header"]["S"]
+non_vector("protected_header_validUntil", "protected_header",
+           "proof_time lies after the MSO's validUntil. The validUntil read points at a later date in the protected header.",
+           "issuer rule 6", "Issuer rule 6 forbids a tdate outside validityInfo, in the protected header too.",
+           proof_time="2028-06-01T12:00:00Z", rng="13-18", seed=secret_seed, bdate=birth_date,
+           validUntil=date_position(S, b"\x6avalidUntil\xc0\x74" + FORGED_UNTIL.encode()))
+cn = "kid_windows"; S = built[cn]["S"]; it_b, it_p, fb, fp = items_of[cn]
+non_vector("device_key_kid_windows", cn, "The deviceKey kid holds the digests of a fake bsc item and a fake psc item.",
+           "issuer rule 5", "Issuer rule 5 leaves only the device key's coordinates to the holder; the deviceKey holds exactly four labels.",
+           it_b=fb, it_p=fp, bsc_digest=text_offset(S, sha256(fb)), psc_digest=text_offset(S, sha256(fp)),
+           bsc_identifier=text_offset(fb, b"elementIdentifier") + 18, bsc_value=text_offset(fb, bsc_cheat),
+           psc_identifier=text_offset(fp, b"elementIdentifier") + 18)
+S = built["kid_validUntil"]["S"]
+non_vector("device_key_kid_validUntil", "kid_validUntil",
+           "proof_time lies after the MSO's validUntil. The validUntil read points at a later date inside the deviceKey kid.",
+           "issuer rule 5", "Issuer rule 5 leaves only the device key's coordinates to the holder; the deviceKey holds exactly four labels.",
+           proof_time="2028-06-01T12:00:00Z", rng="13-18", seed=secret_seed, bdate=birth_date,
+           validUntil=text_offset(S, KID_UNTIL) + len(KID_UNTIL) - 20)
+cn = "two_holder_digests"; S = built[cn]["S"]; fb, fp = items_of[cn]
+non_vector("two_holder_value_digests", cn, "The two value digests that the wallet supplied are those of a fake bsc item and a fake psc item.",
+           "issuer rule 5", "Issuer rule 5 forbids values that the holder chose, value digests included. "
+           "An issuer listed for the decoy-digest layout alone may sign this credential: the decoy-digest system stays sound.",
+           value=bsc_cheat, bsc_identifier=text_offset(fb, b"elementIdentifier") + 18, bsc_value=text_offset(fb, bsc_cheat),
+           psc_identifier=text_offset(fp, b"elementIdentifier") + 18)
+cn = "indefinite_key"; S = built[cn]["S"]; it_b, it_p, port = items_of[cn]
+non_vector("indefinite_key_in_other_item", cn,
+           "The bsc read points at the portrait item, whose key elementIdentifier has indefinite length. "
+           "Its holder-supplied value holds the only contiguous 'elementIdentifier', followed by 63 'bsc' and a commitment.",
+           "issuer rule 1", "Issuer rule 1 makes every IssuerSignedItem well-formed with definite lengths.",
+           it_b=port, bsc_digest=text_offset(S, sha256(port)), bsc_identifier=text_offset(port, b"elementIdentifier\x63bsc") + 18,
+           bsc_value=text_offset(port, bsc_cheat))
+non_vector("other_credential_type_for_pid_query", "other_type",
+           "The query names the PID's docType. The proof runs on a loyalty credential of the same issuer, whose bsc commits to "
+           "another seed and to a birth date that the holder declared.",
+           "issuer rule 8", "Issuer rule 8 makes every bsc of a subject commit to one secret_seed and to the verified birth date. "
+           "The proof does not establish the docType.",
+           seed=other_seed, bdate=other_birth_date, doc_type=PID_DOCTYPE, value=commit_b(other_seed, other_birth_date))
 
 (OUT / "statements.json").write_text(json.dumps({
     "_comment": ("TEST ONLY. Instances of the item-layout statement (systems/longfellow-nym_auth-0.7-item.md, Section 4). "

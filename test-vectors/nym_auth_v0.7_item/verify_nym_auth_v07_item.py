@@ -126,9 +126,11 @@ def shortest(node):
     need = 0 if a < 24 else 1 if a < 2**8 else 2 if a < 2**16 else 4 if a < 2**32 else 8
     if node.content - node.start - 1 != need:
         return False
-    kids = ([c for kv in node.items for c in kv] if node.major == 5 else node.items if node.major == 4
+    return all(shortest(c) for c in children(node))
+
+def children(node):
+    return ([c for kv in node.items for c in kv] if node.major == 5 else node.items if node.major == 4
             else [node.items] if node.major == 6 else [])
-    return all(shortest(c) for c in kids)
 
 def get(m, key):
     """The value of `key` in map node `m`; the key occurs once."""
@@ -193,15 +195,19 @@ def number(chars, places):
 DATE_TIME_DIGITS = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
 DATE_DIGITS = [0, 1, 2, 3, 5, 6, 8, 9]
 
-def statement(pub, wit, skip=()):
+def statement(pub, wit, skip=(), limits=(None, None)):
     """Accepts, or raises Refused with the name of the first check that fails. `skip` names checks to
-    leave out, to show that a cheat vector passes every other check."""
+    leave out, to show that a cheat vector passes every other check. `limits` holds L_S,max and
+    L_I,max; None leaves a length unbounded until the system publishes it. hashlib applies the SHA-256
+    padding of FIPS 180-4 at the length of its input."""
     def need(check, cond):
         if check not in skip and not cond():
             raise Refused(check)
     Sb, L = wit["S"], wit["L_S"]; S = Sb[:L]; Ib, Ip, p = wit["bsc_item"], wit["psc_item"], wit["positions"]
     inside = lambda n, off, w: 0 <= off and off + w <= n
-    need("bounds", lambda: L <= len(Sb) and all(inside(L, p[k], w) for k, w in S_READS.items())
+    ls_max, li_max = limits
+    need("bounds", lambda: L <= len(Sb) and (ls_max is None or L <= ls_max)
+         and (li_max is None or max(len(Ib), len(Ip)) <= li_max) and all(inside(L, p[k], w) for k, w in S_READS.items())
          and inside(len(Ib), p["bsc_identifier"], 3) and inside(len(Ib), p["bsc_value"], 32)
          and inside(len(Ip), p["psc_identifier"], 3))
     read = lambda k, w: Sb[p[k]:p[k] + w]
@@ -227,9 +233,9 @@ def statement(pub, wit, skip=()):
     need("age", lambda: E <= number(bd, DATE_DIGITS) <= C)
     need("pseudonym", lambda: aes128(seed, pub["H"][:16]) + aes128(seed, pub["H"][16:]) == pub["pseudonym"])
 
-def run(pub, wit, skip=()):
+def run(pub, wit, skip=(), limits=(None, None)):
     try:
-        statement(pub, wit, skip); return "accept"
+        statement(pub, wit, skip, limits); return "accept"
     except Refused as e:
         return f"refuse:{e}"
 
@@ -243,18 +249,23 @@ def e2_of(channel, s, doc_type):
     return da, sha(cbor2.dumps(["Signature1", cbor2.dumps({1: -7}), b"", da]))
 
 # ---------------------------------------------------------------- credentials
+def count_dates(node):
+    """The number of tdates (tag 0) in the data item."""
+    return (node.major == 6 and node.value == 0) + sum(count_dates(c) for c in children(node))
+
 iaca = x509.load_der_x509_certificate((D / "iaca.der").read_bytes())
-creds = {}
+creds, violations, subject_openings = {}, {}, {}
 for path in sorted(D.glob("vectors_*.json")):
     name = path.stem[len("vectors_"):]; t = f"[{name}]"
     V = json.loads(path.read_text()); creds[name] = V
+    breaks = violations[name] = set()
     raw = (D / f"issuer_signed_{name}.cbor").read_bytes()
     ok(raw.hex() == V["issuer_signed_cbor"], f"{t} IssuerSigned file and JSON agree")
     isd = walk(raw, 0); ok(isd.end == len(raw), f"{t} IssuerSigned is one data item")
     ia = get(isd, "issuerAuth")
     prot, unprot, payload, sig = (n.value if n.major != 5 else n for n in ia.items)
-    ok(prot == bytes.fromhex("a10126") and [k.value for k, _ in unprot.items] == [33] and len(sig) == 64,
-       f"{t} protected header {{1: -7}}; unprotected {{33: x5chain}}; 64-byte signature")
+    ok(cbor2.loads(prot)[1] == -7 and [k.value for k, _ in unprot.items] == [33] and len(sig) == 64,
+       f"{t} protected header with alg -7 (ES256); unprotected {{33: x5chain}}; 64-byte signature")
     S = cbor2.dumps(["Signature1", prot, b"", payload])
     ok(S.hex() == V["issuer_auth"]["sig_structure"] and len(S) == V["issuer_auth"]["sig_structure_length"],
        f"{t} Sig_structure rebuilt from issuerAuth: {len(S)} bytes")
@@ -272,48 +283,75 @@ for path in sorted(D.glob("vectors_*.json")):
     ok(mso["version"] == "1.0" and mso["digestAlgorithm"] == "SHA-256" and mso["docType"] == V["doc_type"],
        f"{t} version 1.0, digestAlgorithm SHA-256, docType {mso['docType']}")
     vi = mso["validityInfo"]
-    ok({"signed", "validFrom", "validUntil"} <= set(vi) and all(isinstance(v, dt.datetime) for v in vi.values())
-       and len(re.findall(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", mb)) == len(vi),
+    vnodes = [v for _, v in get(m, "validityInfo").items]
+    ok({"signed", "validFrom", "validUntil"} <= set(vi) and all(
+           v.major == 6 and v.value == 0 and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", v.items.value) for v in vnodes),
        f"{t} validityInfo {list(vi)}: tag-0 tdates of the form YYYY-MM-DDTHH:MM:SSZ")
-    dk = mso["deviceKeyInfo"]["deviceKey"]
-    y = decompress(int.from_bytes(dk[-2], "big"), int(dk[-3])) if isinstance(dk[-3], bool) else None
-    ok(set(dk) == {1, -1, -2, -3} and dk[1] == 2 and dk[-1] == 1 and len(dk[-2]) == 32 and isinstance(dk[-3], bool)
-       and y == int(V["keys"]["device"]["y"], 16), f"{t} deviceKey P-256, compressed (y {'odd' if dk[-3] else 'even'}); y decompresses")
+    if count_dates(walk(prot, 0)) + count_dates(m) != len(vi):       # a tdate outside validityInfo, anywhere in S
+        breaks.add("issuer rule 6")
+    dk = mso["deviceKeyInfo"]["deviceKey"]; x, yc = int.from_bytes(dk[-2], "big"), dk[-3]
+    y = (decompress(x, int(yc)) if isinstance(yc, bool) else
+         int.from_bytes(yc, "big") if isinstance(yc, bytes) and len(yc) == 32 else None)
+    ok(dk[1] == 2 and dk[-1] == 1 and len(dk[-2]) == 32 and y is not None and on_curve(x, y) and y == int(V["keys"]["device"]["y"], 16),
+       f"{t} deviceKey P-256, y {'compressed' if isinstance(yc, bool) else 'a 32-byte bstr'}; the point is the device key")
+    if set(dk) != {1, -1, -2, -3}:                                   # labels other than the coordinates
+        breaks.add("issuer rule 5")
     if V["layout"] == "decoy-digest":
-        ok(heads_short, f"{t} every head of the MSO has its shortest form")
-        ok(list(mso) == COMPACT_MSO_KEYS and mb.startswith(DECOY_MSO_PREFIX) and len(mb) == 350 and len(S) == 375
-           and list(cbor2.loads(raw)) == ["issuerAuth"], f"{t} decoy-digest layout: fixed bytes, 350-byte MSO, 375-byte Sig_structure, no nameSpaces")
+        ok(heads_short and isinstance(yc, bool) and list(mso) == COMPACT_MSO_KEYS and mb.startswith(DECOY_MSO_PREFIX)
+           and len(mb) == 350 and len(S) == 375 and list(cbor2.loads(raw)) == ["issuerAuth"],
+           f"{t} decoy-digest layout: compressed y, fixed bytes, 350-byte MSO, 375-byte Sig_structure, no nameSpaces")
         continue
     ok(not mb.startswith(DECOY_MSO_PREFIX) and list(mso) != COMPACT_MSO_KEYS,
        f"{t} the decoy layout's fixed bytes do not match; MSO keys {list(mso)}")
     # an ISO/IEC 18013-5 reader: each item's digest is in valueDigests under its namespace and digestID
-    nss = get(isd, "nameSpaces"); named = {"bsc": [], "psc": []}; all_ok = True; n_items = 0
-    for kn, arr in nss.items:
+    nss = [v for k, v in isd.items if k.value == "nameSpaces"]
+    named = {"bsc": [], "psc": []}; all_ok = True; n_items = 0; item_digests = set()
+    for kn, arr in (nss[0].items if nss else []):
         for it in arr.items:
-            ib = raw[it.start:it.end]; im = item_map(ib); n_items += 1
-            heads_short &= shortest(walk(ib, 0)) and shortest(im)
-            did, ident, val = get(im, "digestID").value, get(im, "elementIdentifier").value, get(im, "elementValue")
-            all_ok &= mso["valueDigests"][kn.value][did] == sha(ib) and len(get(im, "random").value) >= 16
+            ib = raw[it.start:it.end]; n_items += 1; item_digests.add(sha(ib))
+            try:
+                im = item_map(ib)
+                heads_short &= shortest(walk(ib, 0)) and shortest(im)
+                did, ident = get(im, "digestID").value, get(im, "elementIdentifier").value
+                val, rlen = get(im, "elementValue").value, len(get(im, "random").value)
+            except ValueError:                                       # indefinite length: decode as a lenient reader would
+                breaks.add("issuer rule 1")
+                d = cbor2.loads(cbor2.loads(ib).value)
+                did, ident, val, rlen = d["digestID"], d["elementIdentifier"], d["elementValue"], len(d["random"])
+            all_ok &= mso["valueDigests"][kn.value][did] == sha(ib) and rlen >= 16
             if ident in named:
-                named[ident].append((kn.value, val.value, ib))
+                named[ident].append((kn.value, val, ib))
     ok(all_ok and n_items == len(V["items"]), f"{t} {n_items} items: each SHA-256 over its bytes as issued is its digest; random >= 16 bytes")
-    ok(heads_short == (name != "long_head"), f"{t} " + ("every head of the MSO and the items has its shortest form" if name != "long_head"
-       else "the MSO has a head longer than its shortest form, which ISO/IEC 18013-5 forbids"))
-    if name == "foreign_bsc":
-        ok([ns for ns, _, _ in named["bsc"]] == [NS, "org.example.loyalty"] and len(named["psc"]) == 1,
-           f"{t} two bsc items, in {NS} and org.example.loyalty: the issuer rule forbids this credential")
-        continue
-    ok(len(named["bsc"]) == len(named["psc"]) == 1 and named["bsc"][0][0] == named["psc"][0][0] == NS,
-       f"{t} one bsc item and one psc item, both in {NS}")
+    if not heads_short:
+        breaks.add("issuer rule 1")
+    unbacked = {g.hex() for ns in mso["valueDigests"].values() for g in ns.values()} - {g.hex() for g in item_digests}
+    ok(unbacked == set(V.get("wallet_supplied_digests", [])),
+       f"{t} {len(unbacked)} value digests without a data element, each one that the wallet supplied")
+    if unbacked:
+        breaks.add("issuer rule 5")
+    if len(named["bsc"]) > 1 or len(named["psc"]) > 1:
+        breaks.add("issuer rule 2")
+    if any(ns != NS for ns, _, _ in named["bsc"]):
+        breaks.add("issuer rule 3")
+    if any(ns != NS for ns, _, _ in named["psc"]):
+        breaks.add("issuer rule 4")
+    op = V.get("holder_openings") or V.get("bsc_opening")
+    if op:
+        so, bo = bytes.fromhex(op["secret_seed"]), op["birth_date"].encode()
+        nb = [v for ns, v, _ in named["bsc"] if ns == NS]
+        ok(len(nb) == 1 and nb[0] == bsc_of(so, bo), f"{t} the bsc of {NS} opens with its secret_seed and the birth date {op['birth_date']}")
+        subject_openings[name] = (so, bo)
     if "holder_openings" not in V:
         continue
     h = V["holder_openings"]; seed, bd = bytes.fromhex(h["secret_seed"]), h["birth_date"].encode()
     pscv = psc_of(bytes.fromhex(h["private_seed"])) if h["private_seed"] else bytes(32)
-    ok(named["bsc"][0][1] == bsc_of(seed, bd) == bytes.fromhex(V["commitments"]["bsc"]) and named["psc"][0][1] == pscv
-       == bytes.fromhex(V["commitments"]["psc"]), f"{t} bsc = AES(secret_seed, 'nym/b'||01||birth_date) || AES(secret_seed, 'nym/b'||02||0); psc {'from private_seed' if h['private_seed'] else 'is 32 zero bytes'}")
+    ok(len(named["bsc"]) == len(named["psc"]) == 1 and named["bsc"][0][0] == named["psc"][0][0] == NS
+       and named["bsc"][0][1] == bytes.fromhex(V["commitments"]["bsc"]) and named["psc"][0][1] == pscv == bytes.fromhex(V["commitments"]["psc"]),
+       f"{t} one bsc and one psc item in {NS}; bsc = AES(secret_seed, 'nym/b'||01||birth_date) || AES(secret_seed, 'nym/b'||02||0); "
+       f"psc {'from private_seed' if h['private_seed'] else 'is 32 zero bytes'}")
     if mso["docType"] != NYM_DOCTYPE:
         ok(set(mso["valueDigests"]) - {NS}, f"{t} other namespaces beside {NS}: {sorted(set(mso['valueDigests']) - {NS})}")
-    dpub = point(int.from_bytes(dk[-2], "big"), y)
+    dpub = point(x, y)
     for ch in ("redirect", "dcapi"):
         rawr = (D / f"device_response_{ch}_{name}.cbor").read_bytes(); dr = walk(rawr, 0)
         doc = get(dr, "documents").items[0]; isn = get(doc, "issuerSigned"); dsn = get(doc, "deviceSigned")
@@ -340,6 +378,14 @@ for path in sorted(D.glob("vectors_*.json")):
         allok &= [E, C, (E is None or E <= h["birth_date"]) and (C is None or h["birth_date"] <= C)] == [c["E"], c["C"], c["holds"]]
     ok(allok, f"{t} {len(A['cases'])} age_check cases: E, C and outcome")
 
+# every credential has one subject and one issuer: issuer rule 8 asks for one opening of bsc
+for name in subject_openings:
+    if subject_openings[name] != subject_openings["item_iso"]:
+        violations[name].add("issuer rule 8")
+for name, V in creds.items():
+    ok(violations[name] == set(V.get("breaks", [])),
+       f"[{name}] issuer rules of the item layout that the credential breaks: {', '.join(sorted(violations[name])) or 'none'}")
+
 # ---------------------------------------------------------------- statement instances
 def positions_by_parsing(S, Ib, Ip):
     """The honest positions, found by walking the CBOR: the oracle for the generator's offsets."""
@@ -361,9 +407,11 @@ for inst in ST["instances"]:
     Hh = sha(("nym_auth/v1/aes-128/" + pb["config"]).encode() + bytes(32) + sha(pb["verifier_id"].encode()))
     _, e2 = e2_of(pb["channel"], pb["session"], pb["doc_type"])
     cert = x509.load_der_x509_certificate(bytes.fromhex(pb["issuer_certificate"]))
-    ok([E, C, Hh.hex(), e2.hex()] == [pb["E"], pb["C"], pb["H"], pb["e2"]] and pb["doc_type"] == V["doc_type"]
+    exp = inst["expected"]
+    ok([E, C, Hh.hex(), e2.hex()] == [pb["E"], pb["C"], pb["H"], pb["e2"]] and (pb["doc_type"] == V["doc_type"] or "non_vector" in exp)
        and pb["issuer_certificate"] == V["keys"]["document_signer"]["cert_der"],
-       f"{t} public values recomputed: E, C, H, e2 over docType {pb['doc_type']}, the DS certificate")
+       f"{t} public values recomputed: E, C, H, e2 over the queried docType {pb['doc_type']}, the DS certificate"
+       + ("" if pb["doc_type"] == V["doc_type"] else f"; the credential's docType is {V['doc_type']}"))
     pub = {"Q": cert.public_key(), "proof_time": pb["proof_time"], "E": E, "C": C, "H": Hh,
            "pseudonym": bytes.fromhex(pb["pseudonym"]), "e2": e2}
     wit = {"S": bytes.fromhex(wt["sig_structure"]), "L_S": wt["sig_structure_length"], "positions": wt["positions"],
@@ -374,14 +422,21 @@ for inst in ST["instances"]:
     S = wit["S"][:wit["L_S"]]
     ok(S.hex() == V["issuer_auth"]["sig_structure"] and wit["issuer_signature"].hex() == V["issuer_auth"]["signature_r_s"],
        f"{t} witness Sig_structure and signature are the credential's issuerAuth")
-    exp = inst["expected"]; got = run(pub, wit); outcomes[inst["name"]] = got
+    got = run(pub, wit); outcomes[inst["name"]] = got
     if exp["outcome"] == "accept" and "non_vector" not in exp:
         items = {i["item_bytes_tag24"] for i in V["items"]}
         ok(wt["bsc_item"] in items and wt["psc_item"] in items and positions_by_parsing(S, wit["bsc_item"], wit["psc_item"]) == wt["positions"],
            f"{t} items as issued; positions equal those found by walking the CBOR: {wt['positions']}")
         ok(got == "accept", f"{t} statement accepts the honest witness")
+        if inst["name"] == "honest_item_iso":
+            L, li = wit["L_S"], max(len(wit["bsc_item"]), len(wit["psc_item"]))
+            ok([run(pub, wit, limits=(L, li)), run(pub, wit, limits=(L - 1, li)), run(pub, wit, limits=(L, li - 1))]
+               == ["accept", "refuse:bounds", "refuse:bounds"],
+               f"{t} with L_S,max = {L} and L_I,max = {li} the statement accepts; one byte less refuses at bounds")
     elif exp["outcome"] == "accept":
-        ok(got == "accept", f"{t} NON-VECTOR: statement accepts; {exp['non_vector']}")
+        rule = exp["closed_by"]
+        ok(got == "accept" and rule in violations[inst["credential"]],
+           f"{t} NON-VECTOR: statement accepts; the credential breaks {rule}, which closes the case. {exp['non_vector']}")
     else:
         ok(got == f"refuse:{exp['check']}", f"{t} statement refuses at check '{exp['check']}' (got {got})")
         alone = run(pub, wit, skip=(exp["check"],))
