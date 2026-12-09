@@ -19,6 +19,8 @@ Credentials of the cheat vectors (bytes an issuer signs; the holder chose some v
   cheat_portrait    pid. The holder-supplied portrait embeds an identifier "bsc" and a commitment.
   cheat_decoy       decoy-digest layout. The holder sent the digest of a fake bsc item as its psc.
   foreign_bsc       pid with a second bsc item, holder-chosen, in the namespace org.example.loyalty.
+  value_before_key  pid whose portrait item puts its holder-supplied value, which holds an identifier
+                    "bsc" and a commitment, before the issuer's key elementIdentifier.
   long_head         item_iso with a 2-byte head on the key "validUntil", which ISO/IEC 18013-5 forbids.
 Credentials of the non-vectors. Each breaks one issuer rule of the item layout, which closes the case:
   protected_header  the protected header holds "validUntil" and a later tdate (issuer rule 6).
@@ -307,6 +309,7 @@ CREDENTIALS = {
     "cheat_portrait": "pid; the holder-supplied portrait embeds the bytes 'elementIdentifier' 63 'bsc' and a bsc commitment.",
     "cheat_decoy": "decoy-digest layout; the holder sent the digest of a fake bsc item as its psc.",
     "foreign_bsc": "pid; a second bsc item, with a holder-chosen value, in the namespace org.example.loyalty.",
+    "value_before_key": "pid; the portrait item's holder-supplied value comes before the issuer's key elementIdentifier.",
     "long_head": "as item_iso, with the head 78 0A on the key 'validUntil': no shortest head, so no ISO/IEC 18013-5 encoding.",
     "protected_header": "as item_iso; the protected header holds 'validUntil' and a later tdate. Breaks issuer rule 6.",
     "kid_windows": "pid; the deviceKey holds a kid that the holder chose: the digests of a fake bsc and a fake psc item. Breaks issuer rule 5.",
@@ -443,6 +446,19 @@ mso = iso_mso(PID_DOCTYPE, [(PID_NS, [(n, sha256(i)) for n, i in enumerate(fb_it
 built["foreign_bsc"] = finish("foreign_bsc", PID_DOCTYPE, mso, [(PID_NS, fb_its), (NS, [it_b, it_p]), (LOYALTY_NS, [it_f])],
                               dev_even, honest=False, extra={"breaks": ["issuer rule 2", "issuer rule 3"]})
 items_of["foreign_bsc"] = (it_b, it_p, it_f)
+
+# value_before_key: the portrait value, which holds 'elementIdentifier' 63 'bsc' and a commitment, precedes the key
+PORTRAIT_FIRST = b"JFIF" + b"elementIdentifier" + b"\x63" + b"bsc" + bsc_cheat + b"TEST"
+port_first = item(7, rnd_for("value_before_key", "portrait", 32), "portrait", Bs(PORTRAIT_FIRST),
+                  ("elementValue", "elementIdentifier", "random", "digestID"))
+vb_its = pid_items("value_before_key")
+it_b = item(5, rnd_for("value_before_key", "bsc", 32), "bsc", bsc)
+it_p = item(6, rnd_for("value_before_key", "psc", 32), "psc", psc_real)
+mso = iso_mso(PID_DOCTYPE, [(PID_NS, [(n, sha256(i)) for n, i in enumerate(vb_its)] + [(7, sha256(port_first))]),
+                            (NS, [(5, sha256(it_b)), (6, sha256(it_p))])], dev_even, PID_VALIDITY, y_form="bstr")
+built["value_before_key"] = finish("value_before_key", PID_DOCTYPE, mso, [(PID_NS, vb_its + [port_first]), (NS, [it_b, it_p])],
+                                   dev_even, honest=False)
+items_of["value_before_key"] = (it_b, it_p, port_first)
 
 # long_head: item_iso with the head 78 0A on the key "validUntil"
 it_b = item(0, rnd_for("long_head", "bsc", 16), "bsc", bsc)
@@ -595,6 +611,7 @@ LABELS = {
     "cheat_portrait": shortest_labels(PID_VALIDITY),
     "cheat_decoy": shortest_labels(VALIDITY),
     "foreign_bsc": shortest_labels(PID_VALIDITY),
+    "value_before_key": shortest_labels(PID_VALIDITY),
     "long_head": {"validFrom": b"\x69validFrom\xc0\x74" + VALIDITY["validFrom"].encode(),
                   "validUntil": b"\x78\x0avalidUntil\xc0\x74" + VALIDITY["validUntil"].encode()},
     "protected_header": shortest_labels(VALIDITY),
@@ -629,10 +646,11 @@ def witness(cname, positions, seed, bdate, it_b, it_p, S_buffer=None, x=None, y=
             "device_key_y": H(y if y is not None else dy), "device_signature": H(sign(dev, msg))}
 
 instances = []
-def add(name, cname, description, pub, wit, outcome, check=None, note=None, closed_by=None):
+def add(name, cname, description, pub, wit, outcome, check=None, note=None, closed_by=None, circuit=None):
     e = {"name": name, "credential": cname, "description": description, "public": pub, "witness": wit,
          "expected": {"outcome": outcome}}
     if check: e["expected"]["check"] = check
+    if circuit: e["expected"]["circuit"] = circuit
     if note: e["expected"]["non_vector"] = note; e["expected"]["closed_by"] = closed_by
     instances.append(e)
 
@@ -704,6 +722,24 @@ add("digest_window_as_device_x", cn, "The device key read points at a 32-byte wi
     public(cn, PROOF_TIME, "13-17", secret_seed),
     witness(cn, pos, secret_seed, birth_date, it_b, it_p,
             y=y_on_curve(int.from_bytes(x_cheat, "big"), 0).to_bytes(32, "big")), "refuse", "device_signature")
+
+# the count of check 4 must run over exactly the hashed bytes of I_b
+cn = "value_before_key"; it_b, it_p, port = items_of[cn]; S = built[cn]["S"]
+pos = honest_positions(cn, S, it_b, it_p, built[cn]["dev"], LABELS[cn])
+pos.update(bsc_digest=text_offset(S, sha256(port)), bsc_identifier=text_offset(port, b"elementIdentifier\x63bsc") + 18,
+           bsc_value=text_offset(port, bsc_cheat))
+declared = text_offset(port, b"\x71elementIdentifier")          # the issuer's key follows the holder's value
+add("count_over_whole_item", cn,
+    "The bsc read points at the portrait item. Its holder-supplied value, which holds 'elementIdentifier' 63 'bsc' and a "
+    "commitment, comes before the issuer's key elementIdentifier.",
+    public(cn, PROOF_TIME, "18+", cheat_seed), witness(cn, pos, cheat_seed, cheat_birth_date, port, it_p), "refuse",
+    "bsc_identifier_count",
+    circuit={"declared_bsc_item_length": declared, "hashed_bsc_item_length": len(port),
+             "outcome": "refuse at check 4",
+             "note": ("A circuit witness can declare a length for I_b that ends before the issuer's key, and hash all of "
+                      "I_b. A count over the declared bytes finds one occurrence. The circuit counts over exactly the hashed "
+                      "bytes and refuses at check 4. The reference statement hashes and counts the same bytes, so it cannot "
+                      "express the shorter declaration.")})
 
 # a read beyond the Sig_structure, in bytes that no hash covers
 cn = "item_iso"; it_b, it_p = items_of[cn]; S = built[cn]["S"]

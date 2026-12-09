@@ -6,13 +6,13 @@ status: "draft"
 date: "2026-12-09"
 ---
 
-# System rulebook: Longfellow nym_auth 0.7, item layout
+# System rulebook: `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173`
 
-This system is a `zkp_req` system ([zkp_req](../zkp_req.md), Section 4.3). It runs on
+`urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` is a
+`zkp_req` system ([zkp_req](../zkp_req.md), Section 4.3). It runs on
 [`longfellow-libzk-v1`](../proof_backends/longfellow-libzk-v1.md). It proves functions of the
 nym_auth catalogue ([nym_auth](../nym_auth_rulebook.md)) over attestations of nym_auth version 0.7
-in the item layout. Its identifier is `urn:circuits:sha256:` and the SHA-256 of its artifact. The
-artifact is to be published (Section 8).
+in the item layout.
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHALL NOT**, **SHOULD**,
 **SHOULD NOT**, **RECOMMENDED**, **MAY** and **OPTIONAL** are to be interpreted as described in
@@ -27,7 +27,7 @@ RFC 2119.
 | Attestations | nym_auth version 0.7, in the item layout (nym_auth, Item layout) |
 | Functions | `pseudonym` `ver` 1, required in every option; `age_check` |
 | Circuits | `hash` over GF(2^128) and `sig` over the P-256 base field (Section 8) |
-| Identifier | `urn:circuits:sha256:` and the SHA-256 of the artifact, to be published (Section 8) |
+| Identifier | `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` (Section 8) |
 
 ## 2. Supported requests
 
@@ -58,7 +58,7 @@ The circuits read credentials in the item layout (nym_auth, Item layout) with th
   rule 1).
 * The point R of each ECDSA signature has x(R) = r. A signature with x(R) = r + n cannot be proven.
 
-L_S,max and L_I,max are to be published with the artifact (Section 8). The Wallet rejects any
+L_S,max is 8,183 bytes: 128 SHA-256 blocks. L_I,max is 183 bytes: 3 blocks. The Wallet rejects any
 other credential with `credential_form`.
 
 These names hold in the rest of this document:
@@ -86,7 +86,7 @@ The `longfellow-libzk-v1` parameters of this system are:
 | MAC keys | a_1 … a_4, 16 bytes each; private inputs of both circuits |
 | Tags | t_k = a_k + c·m_k in GF(2^128), c the challenge of `longfellow-libzk-v1` |
 | Transcript seed | `"nym_auth/v1/mdoc-v07-item/longfellow"` ‖ e2, the 36 ASCII bytes and the 32 bytes of e2 (Section 5) |
-| Ligero | `rateinv` 7, `nreq` 132, `block_enc` of each circuit to be published (Section 8) |
+| Ligero | `rateinv` 7, `nreq` 132, `block_enc` 8,189 (hash circuit) and 4,031 (signature circuit) |
 
 `zk_proof` is t_1 ‖ … ‖ t_4 ‖ π_1 ‖ π_2.
 
@@ -299,12 +299,12 @@ in four places:
   a match there happens by chance.
 
 The table gives the chance of a match at one offset of random bytes. Over S, the chance is at most
-L_S,max times as large. The last column takes L_S,max = 65,536 as an example.
+L_S,max times as large, for L_S,max = 8,183.
 
-| Label | Bytes | Chance per offset | Over 65,536 offsets |
+| Label | Bytes | Chance per offset | Over 8,183 offsets |
 | :-- | --: | --: | --: |
-| `validFrom` | 12 | 2^-96 | 2^-80 |
-| `validUntil` | 13 | 2^-104 | 2^-88 |
+| `validFrom` | 12 | 2^-96 | 2^-83.00 |
+| `validUntil` | 13 | 2^-104 | 2^-91.00 |
 
 The key texts separate the two bounds from `signed` and `expectedUpdate` (`signed_as_validFrom`,
 `expectedUpdate_as_validUntil`).
@@ -347,9 +347,8 @@ are no input of e. Check 2 keeps every read inside S (`read_beyond_sig_structure
 `test-vectors/nym_auth_v0.7_item/verify_nym_auth_v07_item.py` implements the statement of this
 section. It takes the positions as private inputs. `test-vectors/nym_auth_v0.7_item/statements.json`
 holds its instances. The cheat vectors use bytes that the test issuer signed, with the prover's
-positions and witness. The reference statement takes L_S,max and L_I,max as parameters. It leaves
-them unbounded until they are published. Its SHA-256 applies the padding of FIPS 180-4 at the length
-of its input.
+positions and witness. The reference statement's default bounds are L_S,max = 8,183 and
+L_I,max = 183. Its SHA-256 applies the padding of FIPS 180-4 at the length of its input.
 
 | Instance | Credential | Expected |
 | :-- | :-- | :-- |
@@ -365,6 +364,7 @@ of its input.
 | `expectedUpdate_as_validUntil` | `item_reordered` | refused by check 9 |
 | `digest_window_as_device_x` | `pid` | refused by check 10 |
 | `read_beyond_sig_structure` | `item_iso` | refused by check 2 |
+| `count_over_whole_item` | `value_before_key` | refused by check 4; a circuit vector (below) |
 | `long_head_at_validUntil` | `long_head` | refused by check 9 |
 | `foreign_namespace_bsc` | `foreign_bsc` | accepted; a non-vector, closed by issuer rule 3 |
 | `protected_header_validUntil` | `protected_header` | accepted; a non-vector, closed by issuer rule 6 |
@@ -376,6 +376,13 @@ of its input.
 | `birth_date_correction_overlap` | `correction_overlap` | accepted; a non-vector, closed by issuer rule 8 |
 | `y_bstr_off_curve_holds_label` | `y_off_curve` | accepted; a non-vector, closed by issuer rule 5 |
 | `p521_device_key_holds_label_and_p256_x` | `p521_key` | accepted; a non-vector, closed by issuer rule 5 |
+
+`count_over_whole_item` is also a circuit vector. Its portrait item puts the holder's value before
+the issuer's key `elementIdentifier`, which starts at byte 81 of the 159-byte item. A circuit
+witness could declare the first 81 bytes as I_b and still hash all 159. A count over the declared
+bytes finds one occurrence. The circuit counts over exactly the hashed bytes, so it MUST refuse at
+check 4. The reference statement hashes and counts the same bytes, so it cannot express the shorter
+declaration.
 
 The verifier checks the reason of each refusal. It also runs each cheat vector without its check,
 and the statement then accepts. So each check alone stops its case. For each credential, the
@@ -441,11 +448,13 @@ It computes E, C, H and e2 as the Verifier does.
    * the birth date lies in [E, C];
    * the device signature verifies under the MSO's device key.
 2. It decodes S, I_b and I_p, and takes the positions of Section 4.1 from them.
-3. It builds both input vectors. The number of each kind of input is to be published with the
-   artifact (Section 8). The hash circuit's private inputs are:
+3. It builds both input vectors. Section 8 gives each circuit's number of inputs. The hash
+   circuit's private inputs are:
    * the 208 bits of `secret_seed` ‖ `birth_date`;
    * S, I_b and I_p, with their lengths;
    * the positions of Section 4.1;
+   * the bits of the bytes that the checks of Section 4.1 read at those positions;
+   * the hints with which check 4 counts the occurrences of `'elementIdentifier'`;
    * 2 × 47 validity-difference bits and 2 × 27 age-difference bits;
    * the SHA-256 compression traces of S, I_b and I_p;
    * the AES trace of four encryptions under `secret_seed`;
@@ -467,23 +476,46 @@ The Wallet and Verifier apps use these artifacts.
 * An app SHOULD obtain the artifacts before, and independent of, any presentation. A fetch at the
   time of a presentation tells the host which system the app uses, and when.
 
+This repository holds the artifact at `artifacts/nym_auth_mdoc_v07_item.lfa2.zst`. An app may take
+it from there or from any other source, and checks it against the table.
+
 | Artifact | SHA-256 | Bytes |
 | :-- | :-- | --: |
-| the compressed circuit archive | to be published | to be published |
-| the circuit archive, decompressed | to be published | to be published |
+| `nym_auth_mdoc_v07_item.lfa2.zst`: one zstd frame of the LFA2 archive | `8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` | 2,579,703 |
+| the LFA2 archive, decompressed | `71032858965ff5111fadac20bf22697948d01aa5c2b1d0aefe0654e608e06aa6` | 13,536,811 |
 
-The system identifier is `urn:circuits:sha256:` and the SHA-256 of the compressed archive
-([zkp_req](../zkp_req.md), Section 4.3).
+The system identifier is `urn:circuits:sha256:` and the SHA-256 of
+`nym_auth_mdoc_v07_item.lfa2.zst` ([zkp_req](../zkp_req.md), Section 4.3). Compressing the archive
+again gives another identifier.
 
-These values are to be published with the archive:
+The archive header holds the creation time `2026-12-09T00:00:00Z`, the author `SIROS Foundation`,
+the generator `nym-auth-zk-v07-item circuits v1`, and a description. It also holds the combined id
+`a6657f639cfbf96c0798018fdeca8a219799a8f0fa6a96bbbd71f0bf2866020d`, the SHA-256 of the entries'
+circuit ids. Its entries:
 
-* L_S,max and L_I,max (Section 2);
-* `block_enc` of each circuit (Section 3);
-* each circuit's id, its number of inputs and public inputs, and its subfield boundary;
-* the number of each kind of private input (Section 7).
+| Entry | Offset | Field | Circuit id | LFC2 bytes | LFC2 SHA-256 |
+| :-- | --: | :-- | :-- | --: | :-- |
+| `hash` | 538 | GF(2^128) | `a1a02a21527ac5435dec296842084c925dd27f39e9b396911a8ca0d21b9bda52` | 13,461,468 | `2ac10d2ef34f2e7d49d535e7b66372e16cd8e4cc46187ef9c8c92e597b29cf4d` |
+| `sig` | 13,462,006 | P-256 base field | `55cd9b6e515df83d215409818655dacc78e4520f7895e758108054a57f11a344` | 74,805 | `df0150504f77758f18ace2790c9abab2e452b480618cd06f7d71059c5a64500f` |
+
+| Circuit | Inputs | Public | Subfield boundary | Layers |
+| :-- | --: | --: | --: | --: |
+| `hash` | 271,316 | 267 | 270,956 | 16 |
+| `sig` | 4,508 | 899 | 4,508 | 9 |
+
+Inputs and public inputs include the constant 1. The `sig` entry is the signature circuit of the
+decoy-digest system: its circuit id and its LFC2 bytes are those of
+[longfellow-nym_auth-0.7.md](longfellow-nym_auth-0.7.md), Section 8.
+
+| Parameter | Value |
+| :-- | :-- |
+| L_S,max | 8,183 bytes, 128 SHA-256 blocks (Section 2) |
+| L_I,max | 183 bytes, 3 SHA-256 blocks (Section 2) |
+| `rateinv`, `nreq` | 7, 132 (Section 3) |
+| `block_enc` | 8,189 (hash circuit), 4,031 (signature circuit) (Section 3) |
 
 Wallet and Verifier MUST read both circuits from the archive. They MUST recompute each circuit's id
-and match it against the published ids.
+and match it against the ids above and the archive entry.
 
 ## 9. Refusal codes
 
@@ -512,4 +544,4 @@ form, trust or tolerance. Every other fault of `proof` or `inputs` gets `proof_e
 ## 10. Reference implementation
 
 The reference statement is `test-vectors/nym_auth_v0.7_item/verify_nym_auth_v07_item.py`
-(Section 4.3). A circuit implementation is to be published with the artifact (Section 8).
+(Section 4.3). The archive of Section 8 holds the circuits.

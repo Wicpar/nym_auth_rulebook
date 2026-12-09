@@ -522,7 +522,7 @@ The table lists the systems that this repository specifies.
 | System | Proof backends | Source format |
 | :--- | :--- | :--- |
 | [`urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd`](systems/longfellow-nym_auth-0.7.md) | [`longfellow-libzk-v1`](proof_backends/longfellow-libzk-v1.md) | `mso_mdoc`, decoy-digest layout, attestations of version 0.7 |
-| [`urn:circuits:sha256:` and the SHA-256 of its artifact, to be published](systems/longfellow-nym_auth-0.7-item.md) | [`longfellow-libzk-v1`](proof_backends/longfellow-libzk-v1.md) | `mso_mdoc`, item layout, attestations of version 0.7 |
+| [`urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173`](systems/longfellow-nym_auth-0.7-item.md) | [`longfellow-libzk-v1`](proof_backends/longfellow-libzk-v1.md) | `mso_mdoc`, item layout, attestations of version 0.7 |
 | [`urn:mms:bbs-cd:nym_auth:v1`](systems/bbs-cd-nym_auth-v1.md) | [`bbs-cd-plugins-v0.1`](proof_backends/bbs-cd-plugins-v0.1.md) | `bbs_cd` |
 
 ---

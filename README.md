@@ -21,8 +21,11 @@ values, binding, witness.
 | File | System | Version |
 | :--- | :--- | :--- |
 | [longfellow-nym_auth-0.7.md](systems/longfellow-nym_auth-0.7.md) | `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` | 0.1 |
-| [longfellow-nym_auth-0.7-item.md](systems/longfellow-nym_auth-0.7-item.md) | `urn:circuits:sha256:` and the SHA-256 of its artifact, to be published | 0.1 |
+| [longfellow-nym_auth-0.7-item.md](systems/longfellow-nym_auth-0.7-item.md) | `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` | 0.1 |
 | [bbs-cd-nym_auth-v1.md](systems/bbs-cd-nym_auth-v1.md) | `urn:mms:bbs-cd:nym_auth:v1` | 0.1 |
+
+[artifacts/](artifacts/) holds `nym_auth_mdoc_v07_item.lfa2.zst`, the circuit archive of the
+item-layout system. Its system rulebook gives its size and SHA-256, and the LFA2 header (Section 8).
 
 `nym_auth.mdoc.json` and `nym_auth.schema-meta.yaml` are the registry metadata of the `mso_mdoc`
 encoding. The schema metadata has version 0.7.0.

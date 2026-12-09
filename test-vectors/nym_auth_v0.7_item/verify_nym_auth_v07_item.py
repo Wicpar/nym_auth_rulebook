@@ -195,11 +195,12 @@ def number(chars, places):
 DATE_TIME_DIGITS = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
 DATE_DIGITS = [0, 1, 2, 3, 5, 6, 8, 9]
 
-def statement(pub, wit, skip=(), limits=(None, None)):
+L_S_MAX, L_I_MAX = 8183, 183          # systems/longfellow-nym_auth-0.7-item.md, Section 8
+
+def statement(pub, wit, skip=(), limits=(L_S_MAX, L_I_MAX)):
     """Accepts, or raises Refused with the name of the first check that fails. `skip` names checks to
     leave out, to show that a cheat vector passes every other check. `limits` holds L_S,max and
-    L_I,max; None leaves a length unbounded until the system publishes it. hashlib applies the SHA-256
-    padding of FIPS 180-4 at the length of its input."""
+    L_I,max. hashlib applies the SHA-256 padding of FIPS 180-4 at the length of its input."""
     def need(check, cond):
         if check not in skip and not cond():
             raise Refused(check)
@@ -233,7 +234,7 @@ def statement(pub, wit, skip=(), limits=(None, None)):
     need("age", lambda: E <= number(bd, DATE_DIGITS) <= C)
     need("pseudonym", lambda: aes128(seed, pub["H"][:16]) + aes128(seed, pub["H"][16:]) == pub["pseudonym"])
 
-def run(pub, wit, skip=(), limits=(None, None)):
+def run(pub, wit, skip=(), limits=(L_S_MAX, L_I_MAX)):
     try:
         statement(pub, wit, skip, limits); return "accept"
     except Refused as e:
@@ -445,6 +446,13 @@ for inst in ST["instances"]:
            f"{t} NON-VECTOR: statement accepts; the credential breaks {rule}, which closes the case. {exp['non_vector']}")
     else:
         ok(got == f"refuse:{exp['check']}", f"{t} statement refuses at check '{exp['check']}' (got {got})")
+        if "circuit" in exp:
+            cut, full = exp["circuit"]["declared_bsc_item_length"], exp["circuit"]["hashed_bsc_item_length"]
+            Ib = wit["bsc_item"]
+            ok(len(Ib) == full and occurrences(Ib[:cut], b"elementIdentifier") == 1 and occurrences(Ib, b"elementIdentifier") == 2
+               and Ib[cut + 1:cut + 18] == b"elementIdentifier",
+               f"{t} CIRCUIT VECTOR: the issuer's key elementIdentifier starts at byte {cut}; a count over the declared "
+               f"{cut} bytes finds 1, over the hashed {full} bytes 2. The circuit must refuse at check 4.")
         alone = run(pub, wit, skip=(exp["check"],))
         ok(alone == "accept", f"{t} without check '{exp['check']}' the statement accepts: that check alone stops the case")
 
@@ -452,7 +460,9 @@ for inst in ST["instances"]:
 print()
 for nm, lab in (("validFrom", VALID_FROM_LABEL), ("validUntil", VALID_UNTIL_LABEL)):
     print(f"NUMBER label {nm}: {len(lab)} bytes; chance per offset 2^-{8 * len(lab)}; "
-          f"over 65,536 offsets 2^-{8 * len(lab) - 16}")
+          f"over L_S,max = {L_S_MAX:,} offsets 2^{math.log2(L_S_MAX) - 8 * len(lab):.2f}")
+print(f"NUMBER L_S,max = {L_S_MAX:,} = 64 * {(L_S_MAX + 9) // 64} - 9: {L_S_MAX == 64 * 128 - 9}; "
+      f"L_I,max = {L_I_MAX} = 64 * {(L_I_MAX + 9) // 64} - 9: {L_I_MAX == 64 * 3 - 9}")
 print(f"NUMBER elementIdentifier: {len(b'elementIdentifier')} bytes, {len(IDENTIFIER_LABEL)} bytes with the head of 'bsc'; "
       f"chance inside a random of R bytes (R-16)*2^-136, "
       f"R = 32: 2^{math.log2(16) - 136:.0f}")
