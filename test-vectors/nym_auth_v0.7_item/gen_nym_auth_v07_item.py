@@ -30,6 +30,12 @@ Credentials of the non-vectors. Each breaks one issuer rule of the item layout, 
                     and whose holder-supplied portrait holds an identifier "bsc" and a commitment (rule 1).
   other_type        a loyalty credential of the same issuer whose bsc commits to another seed and to
                     a birth date that the holder declared (rule 8).
+  correction_overlap  pid of the same subject and seed with an older birth date record, valid
+                    beside the others (rule 8).
+  y_off_curve       item_iso whose deviceKey y is no coordinate of the point: it holds 6A 'validUntil'
+                    C0 74 and a later date (rule 5).
+  p521_key          item_iso whose device key is a P-521 key; its x holds 6A 'validUntil' C0 74, a
+                    later date and the x of a P-256 key that the holder holds (rule 5).
 
 Files:
   vectors_<name>.json, issuer_signed_<name>.cbor, mso_<name>.cbor     every credential
@@ -235,7 +241,7 @@ def rnd_for(cred, ident, n):
 
 VALIDITY = {"signed": "2026-10-27T00:00:00Z", "validFrom": "2026-10-27T00:00:00Z", "validUntil": "2027-10-27T00:00:00Z"}
 
-def iso_mso(doc_type, value_digests, dev, validity, y_form="bool", key_extra=()):
+def iso_mso(doc_type, value_digests, dev, validity, y_form="bool", key_extra=(), device_key=None):
     dx, dy = xy(dev.public_key())
     y_value = bool(dy[-1] & 1) if y_form == "bool" else dy
     vinfo = [(k, Tg(0, Tx(v))) for k, v in validity.items()]
@@ -243,7 +249,7 @@ def iso_mso(doc_type, value_digests, dev, validity, y_form="bool", key_extra=())
         ("version", "1.0"),
         ("digestAlgorithm", "SHA-256"),
         ("valueDigests", Mp([(ns, Mp([(d, Bs(dg)) for d, dg in digs])) for ns, digs in value_digests])),
-        ("deviceKeyInfo", {"deviceKey": Mp([(1, 2), (-1, 1), (-2, dx), (-3, y_value)] + list(key_extra))}),
+        ("deviceKeyInfo", {"deviceKey": device_key or Mp([(1, 2), (-1, 1), (-2, dx), (-3, y_value)] + list(key_extra))}),
         ("docType", doc_type),
         ("validityInfo", Mp(vinfo)),
     ]))
@@ -308,6 +314,9 @@ CREDENTIALS = {
     "two_holder_digests": "a membership credential with two value digests that the wallet supplied. Breaks issuer rule 5.",
     "indefinite_key": "pid; the portrait item spells its key elementIdentifier with indefinite length. Breaks issuer rule 1.",
     "other_type": "a loyalty credential whose bsc commits to another seed and a declared birth date. Breaks issuer rule 8.",
+    "correction_overlap": "pid of the same seed with an older birth date record, valid beside the others. Breaks issuer rule 8.",
+    "y_off_curve": "as item_iso; the deviceKey y is no coordinate of the point and holds a validUntil label and date. Breaks issuer rule 5.",
+    "p521_key": "as item_iso with a P-521 device key whose x holds a validUntil label, a date and a P-256 x. Breaks issuer rule 5.",
 }
 
 def openings(private):
@@ -515,6 +524,47 @@ built["other_type"] = finish("other_type", LOY_DOCTYPE, mso, [(NS, [it_b, it_p])
                                     "bsc_opening": {"secret_seed": H(other_seed), "birth_date": other_birth_date}})
 items_of["other_type"] = (it_b, it_p)
 
+# correction_overlap: issuer rule 8; the same seed, an older record of the birth date, validity overlapping
+old_record = "2007-05-17"
+it_b, it_p = nym_pair("correction_overlap", 32, bsc_value=commit_b(secret_seed, old_record))
+mso = iso_mso(PID_DOCTYPE, [(NS, [(0, sha256(it_b)), (1, sha256(it_p))])], dev_even, PID_VALIDITY, y_form="bstr")
+built["correction_overlap"] = finish("correction_overlap", PID_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False,
+                                     extra={"breaks": ["issuer rule 8"],
+                                            "bsc_opening": {"secret_seed": H(secret_seed), "birth_date": old_record}})
+items_of["correction_overlap"] = (it_b, it_p)
+
+# y_off_curve: issuer rule 5; y holds a label and a later date, and is no coordinate of the point
+LABEL_DATE = b"\x6avalidUntil\xc0\x74" + FORGED_UNTIL[:19].encode()           # 32 bytes; the 'Z' falls outside
+assert len(LABEL_DATE) == 32
+dx, dy = xy(dev_even.public_key())
+assert y_on_curve(int.from_bytes(dx, "big"), LABEL_DATE[-1] & 1) != int.from_bytes(LABEL_DATE, "big")
+it_b, it_p = nym_pair("y_off_curve")
+mso = iso_mso(NYM_DOCTYPE, [(NS, [(0, sha256(it_b)), (1, sha256(it_p))])], dev_even, VALIDITY,
+              device_key=Mp([(1, 2), (-1, 1), (-2, dx), (-3, LABEL_DATE)]))
+built["y_off_curve"] = finish("y_off_curve", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False,
+                              extra={"breaks": ["issuer rule 5"]})
+items_of["y_off_curve"] = (it_b, it_p)
+
+# p521_key: issuer rule 5; a P-521 device key whose 66-byte x holds the label, the date and a P-256 x
+dev_in_p521 = key("device-in-p521")
+x256 = xy(dev_in_p521.public_key())[0]
+x521 = y521 = None
+for g in range(1 << 16):
+    cand = g.to_bytes(2, "big") + LABEL_DATE + x256
+    try:
+        pt = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP521R1(), b"\x02" + cand).public_numbers()
+    except ValueError:
+        continue
+    x521, y521 = cand, pt.y.to_bytes(66, "big")
+    break
+assert x521 is not None and len(x521) == 66
+it_b, it_p = nym_pair("p521_key")
+mso = iso_mso(NYM_DOCTYPE, [(NS, [(0, sha256(it_b)), (1, sha256(it_p))])], dev_in_p521, VALIDITY,
+              device_key=Mp([(1, 2), (-1, 3), (-2, x521), (-3, y521)]))
+built["p521_key"] = finish("p521_key", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_in_p521, honest=False,
+                           extra={"breaks": ["issuer rule 5"]})
+items_of["p521_key"] = (it_b, it_p)
+
 # ---------------------------------------------------------------- statement instances
 def text_offset(buf, needle):
     assert buf.count(needle) == 1, needle
@@ -553,6 +603,9 @@ LABELS = {
     "two_holder_digests": shortest_labels(VALIDITY),
     "indefinite_key": shortest_labels(PID_VALIDITY),
     "other_type": shortest_labels(VALIDITY),
+    "correction_overlap": shortest_labels(PID_VALIDITY),
+    "y_off_curve": shortest_labels(VALIDITY),
+    "p521_key": shortest_labels(VALIDITY),
 }
 
 def public(cname, proof_time, rng, seed, channel="redirect", doc_type=None):
@@ -724,6 +777,26 @@ non_vector("other_credential_type_for_pid_query", "other_type",
            "issuer rule 8", "Issuer rule 8 makes every bsc of a subject commit to one secret_seed and to the verified birth date. "
            "The proof does not establish the docType.",
            seed=other_seed, bdate=other_birth_date, doc_type=PID_DOCTYPE, value=commit_b(other_seed, other_birth_date))
+non_vector("birth_date_correction_overlap", "correction_overlap",
+           "The issuer keeps an older record of the birth date, 2007-05-17, in a credential that is still valid beside "
+           "the record 2010-05-17. Both use the same seed. The holder proves 18+ with the older record.",
+           "issuer rule 8", "Issuer rule 8 holds over the credentials whose validity periods overlap: a corrected birth date "
+           "waits until the older credentials expire. The proof checks no revocation.",
+           seed=secret_seed, bdate=old_record, value=commit_b(secret_seed, old_record))
+S = built["y_off_curve"]["S"]
+non_vector("y_bstr_off_curve_holds_label", "y_off_curve",
+           "proof_time lies after the MSO's validUntil. The validUntil read points at a later date inside the deviceKey y, "
+           "which is no coordinate of the point. The circuit never reads y.",
+           "issuer rule 5", "Issuer rule 5 leaves the holder the device key's coordinates, a point of P-256.",
+           proof_time="2028-06-01T12:00:00Z", rng="13-18", seed=secret_seed, bdate=birth_date,
+           validUntil=text_offset(S, LABEL_DATE) + 13)
+S = built["p521_key"]["S"]
+non_vector("p521_device_key_holds_label_and_p256_x", "p521_key",
+           "proof_time lies after the MSO's validUntil. The P-521 device key's x holds a later date, read as validUntil, "
+           "and the x of a P-256 key that the holder holds, read as the device key.",
+           "issuer rule 5", "Issuer rule 5 leaves the holder the device key's coordinates, a point of P-256.",
+           proof_time="2028-06-01T12:00:00Z", rng="13-18", seed=secret_seed, bdate=birth_date,
+           device_key_x=text_offset(S, x256), validUntil=text_offset(S, LABEL_DATE) + 13)
 
 (OUT / "statements.json").write_text(json.dumps({
     "_comment": ("TEST ONLY. Instances of the item-layout statement (systems/longfellow-nym_auth-0.7-item.md, Section 4). "

@@ -289,11 +289,15 @@ for path in sorted(D.glob("vectors_*.json")):
        f"{t} validityInfo {list(vi)}: tag-0 tdates of the form YYYY-MM-DDTHH:MM:SSZ")
     if count_dates(walk(prot, 0)) + count_dates(m) != len(vi):       # a tdate outside validityInfo, anywhere in S
         breaks.add("issuer rule 6")
-    dk = mso["deviceKeyInfo"]["deviceKey"]; x, yc = int.from_bytes(dk[-2], "big"), dk[-3]
-    y = (decompress(x, int(yc)) if isinstance(yc, bool) else
+    dk = mso["deviceKeyInfo"]["deviceKey"]; xb, yc = dk.get(-2), dk.get(-3)
+    x = int.from_bytes(xb, "big") if isinstance(xb, bytes) and len(xb) == 32 else None
+    y = (None if x is None else decompress(x, int(yc)) if isinstance(yc, bool) else
          int.from_bytes(yc, "big") if isinstance(yc, bytes) and len(yc) == 32 else None)
-    ok(dk[1] == 2 and dk[-1] == 1 and len(dk[-2]) == 32 and y is not None and on_curve(x, y) and y == int(V["keys"]["device"]["y"], 16),
-       f"{t} deviceKey P-256, y {'compressed' if isinstance(yc, bool) else 'a 32-byte bstr'}; the point is the device key")
+    if dk.get(1) == 2 and dk.get(-1) == 1 and y is not None and on_curve(x, y):
+        ok(y == int(V["keys"]["device"]["y"], 16),
+           f"{t} deviceKey P-256, y {'compressed' if isinstance(yc, bool) else 'a 32-byte bstr'}; the point is the device key")
+    else:                                                            # coordinates that are no point of P-256
+        breaks.add("issuer rule 5")
     if set(dk) != {1, -1, -2, -3}:                                   # labels other than the coordinates
         breaks.add("issuer rule 5")
     if V["layout"] == "decoy-digest":
@@ -340,7 +344,7 @@ for path in sorted(D.glob("vectors_*.json")):
         so, bo = bytes.fromhex(op["secret_seed"]), op["birth_date"].encode()
         nb = [v for ns, v, _ in named["bsc"] if ns == NS]
         ok(len(nb) == 1 and nb[0] == bsc_of(so, bo), f"{t} the bsc of {NS} opens with its secret_seed and the birth date {op['birth_date']}")
-        subject_openings[name] = (so, bo)
+        subject_openings[name] = (so, bo, str(vi["validFrom"]), str(vi["validUntil"]))
     if "holder_openings" not in V:
         continue
     h = V["holder_openings"]; seed, bd = bytes.fromhex(h["secret_seed"]), h["birth_date"].encode()
@@ -378,9 +382,11 @@ for path in sorted(D.glob("vectors_*.json")):
         allok &= [E, C, (E is None or E <= h["birth_date"]) and (C is None or h["birth_date"] <= C)] == [c["E"], c["C"], c["holds"]]
     ok(allok, f"{t} {len(A['cases'])} age_check cases: E, C and outcome")
 
-# every credential has one subject and one issuer: issuer rule 8 asks for one opening of bsc
-for name in subject_openings:
-    if subject_openings[name] != subject_openings["item_iso"]:
+# every credential has one subject and one issuer: issuer rule 8 asks for one opening of bsc over the
+# credentials whose validity periods overlap
+ref = subject_openings["item_iso"]
+for name, (so, bo, vf, vu) in subject_openings.items():
+    if (so, bo) != ref[:2] and vf <= ref[3] and ref[2] <= vu:
         violations[name].add("issuer rule 8")
 for name, V in creds.items():
     ok(violations[name] == set(V.get("breaks", [])),
