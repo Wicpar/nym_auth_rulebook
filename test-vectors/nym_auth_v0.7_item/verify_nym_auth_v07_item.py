@@ -4,7 +4,7 @@ everything with its own code: a pure-Python AES-128 (checked against FIPS 197 C.
 records byte offsets, P-256 point arithmetic, the rulebook's age-range rules and the item-layout
 statement of systems/longfellow-nym_auth-0.7-item.md, Section 4, with the positions as private inputs.
 Usage: python3 verify_nym_auth_v07_item.py [dir]"""
-import datetime as dt, hashlib, itertools, json, math, pathlib, re, sys
+import datetime as dt, hashlib, json, math, pathlib, re, sys
 import cbor2
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -120,6 +120,16 @@ def walk(buf, i):
         node.value, node.end = {20: False, 21: True, 22: None}[ai], j
     return node
 
+def shortest(node):
+    """True when the head of the data item and of each item inside it has its shortest form."""
+    a = node.arg
+    need = 0 if a < 24 else 1 if a < 2**8 else 2 if a < 2**16 else 4 if a < 2**32 else 8
+    if node.content - node.start - 1 != need:
+        return False
+    kids = ([c for kv in node.items for c in kv] if node.major == 5 else node.items if node.major == 4
+            else [node.items] if node.major == 6 else [])
+    return all(shortest(c) for c in kids)
+
 def get(m, key):
     """The value of `key` in map node `m`; the key occurs once."""
     assert m.major == 5
@@ -160,21 +170,11 @@ def bounds(Dd, rng):
     return (E.isoformat() if E else None), (C.isoformat() if C else None)
 
 # ---------------------------------------------------------------- the item-layout statement
-def heads(major, n):
-    """Every definite-length head of major type `major` with argument n (RFC 8949, Section 3)."""
-    out = [bytes([major << 5 | n])] if n < 24 else []
-    for ai, size in ((24, 1), (25, 2), (26, 4), (27, 8)):
-        if n < 1 << (8 * size):
-            out.append(bytes([major << 5 | ai]) + n.to_bytes(size, "big"))
-    return out
-labels = lambda *parts: [b"".join(c) for c in itertools.product(*parts)]
-VALID_FROM_LABELS = labels(heads(3, 9), [b"validFrom"], heads(6, 0), heads(3, 20))
-VALID_UNTIL_LABELS = labels(heads(3, 10), [b"validUntil"], heads(6, 0), heads(3, 20))
-IDENTIFIER_LABELS = labels([b"elementIdentifier"], heads(3, 3))
+# the labels, with the shortest heads (RFC 8949, Section 4.2.1; nym_auth, Item layout, issuer rule 1)
+VALID_FROM_LABEL = b"\x69validFrom\xc0\x74"
+VALID_UNTIL_LABEL = b"\x6avalidUntil\xc0\x74"
+IDENTIFIER_LABEL = b"elementIdentifier\x63"
 S_READS = {"bsc_digest": 32, "psc_digest": 32, "device_key_x": 32, "validFrom": 20, "validUntil": 20}
-CHECKS = ["bounds", "issuer_signature", "bsc_digest", "bsc_identifier_count", "bsc_identifier", "psc_digest",
-          "psc_identifier", "validFrom_label", "validUntil_label", "validity", "device_key", "device_signature",
-          "bsc_opening", "age", "pseudonym"]
 
 class Refused(Exception):
     pass
@@ -209,12 +209,12 @@ def statement(pub, wit, skip=()):
     need("bsc_digest", lambda: read("bsc_digest", 32) == sha(Ib))
     need("bsc_identifier_count", lambda: occurrences(Ib, b"elementIdentifier") == 1)
     need("bsc_identifier", lambda: Ib[p["bsc_identifier"]:p["bsc_identifier"] + 3] == b"bsc"
-         and any(preceded(Ib, p["bsc_identifier"], lab) for lab in IDENTIFIER_LABELS))
+         and preceded(Ib, p["bsc_identifier"], IDENTIFIER_LABEL))
     need("psc_digest", lambda: read("psc_digest", 32) == sha(Ip))
     need("psc_identifier", lambda: Ip[p["psc_identifier"]:p["psc_identifier"] + 3] == b"psc"
-         and any(preceded(Ip, p["psc_identifier"], lab) for lab in IDENTIFIER_LABELS))
-    need("validFrom_label", lambda: any(preceded(Sb, p["validFrom"], lab) for lab in VALID_FROM_LABELS))
-    need("validUntil_label", lambda: any(preceded(Sb, p["validUntil"], lab) for lab in VALID_UNTIL_LABELS))
+         and preceded(Ip, p["psc_identifier"], IDENTIFIER_LABEL))
+    need("validFrom_label", lambda: preceded(Sb, p["validFrom"], VALID_FROM_LABEL))
+    need("validUntil_label", lambda: preceded(Sb, p["validUntil"], VALID_UNTIL_LABEL))
     T = number(pub["proof_time"].encode(), DATE_TIME_DIGITS)
     need("validity", lambda: number(read("validFrom", 20), DATE_TIME_DIGITS) <= T <= number(read("validUntil", 20), DATE_TIME_DIGITS))
     x, y = int.from_bytes(read("device_key_x", 32), "big"), int.from_bytes(wit["device_key_y"], "big")
@@ -268,6 +268,7 @@ for path in sorted(D.glob("vectors_*.json")):
     m = mso_node(S); mb = S[m.start:m.end]
     ok(mb == (D / f"mso_{name}.cbor").read_bytes() and mb.hex() == V["mso"], f"{t} MSO file is the tag-24 content of the payload ({len(mb)} bytes)")
     mso = cbor2.loads(mb)
+    heads_short = shortest(walk(mb, 0))
     ok(mso["version"] == "1.0" and mso["digestAlgorithm"] == "SHA-256" and mso["docType"] == V["doc_type"],
        f"{t} version 1.0, digestAlgorithm SHA-256, docType {mso['docType']}")
     vi = mso["validityInfo"]
@@ -279,6 +280,7 @@ for path in sorted(D.glob("vectors_*.json")):
     ok(set(dk) == {1, -1, -2, -3} and dk[1] == 2 and dk[-1] == 1 and len(dk[-2]) == 32 and isinstance(dk[-3], bool)
        and y == int(V["keys"]["device"]["y"], 16), f"{t} deviceKey P-256, compressed (y {'odd' if dk[-3] else 'even'}); y decompresses")
     if V["layout"] == "decoy-digest":
+        ok(heads_short, f"{t} every head of the MSO has its shortest form")
         ok(list(mso) == COMPACT_MSO_KEYS and mb.startswith(DECOY_MSO_PREFIX) and len(mb) == 350 and len(S) == 375
            and list(cbor2.loads(raw)) == ["issuerAuth"], f"{t} decoy-digest layout: fixed bytes, 350-byte MSO, 375-byte Sig_structure, no nameSpaces")
         continue
@@ -289,25 +291,26 @@ for path in sorted(D.glob("vectors_*.json")):
     for kn, arr in nss.items:
         for it in arr.items:
             ib = raw[it.start:it.end]; im = item_map(ib); n_items += 1
+            heads_short &= shortest(walk(ib, 0)) and shortest(im)
             did, ident, val = get(im, "digestID").value, get(im, "elementIdentifier").value, get(im, "elementValue")
             all_ok &= mso["valueDigests"][kn.value][did] == sha(ib) and len(get(im, "random").value) >= 16
             if ident in named:
                 named[ident].append((kn.value, val.value, ib))
     ok(all_ok and n_items == len(V["items"]), f"{t} {n_items} items: each SHA-256 over its bytes as issued is its digest; random >= 16 bytes")
+    ok(heads_short == (name != "long_head"), f"{t} " + ("every head of the MSO and the items has its shortest form" if name != "long_head"
+       else "the MSO has a head longer than its shortest form, which ISO/IEC 18013-5 forbids"))
     if name == "foreign_bsc":
         ok([ns for ns, _, _ in named["bsc"]] == [NS, "org.example.loyalty"] and len(named["psc"]) == 1,
            f"{t} two bsc items, in {NS} and org.example.loyalty: the issuer rule forbids this credential")
         continue
     ok(len(named["bsc"]) == len(named["psc"]) == 1 and named["bsc"][0][0] == named["psc"][0][0] == NS,
        f"{t} one bsc item and one psc item, both in {NS}")
-    if name.startswith("cheat"):
+    if "holder_openings" not in V:
         continue
     h = V["holder_openings"]; seed, bd = bytes.fromhex(h["secret_seed"]), h["birth_date"].encode()
     pscv = psc_of(bytes.fromhex(h["private_seed"])) if h["private_seed"] else bytes(32)
     ok(named["bsc"][0][1] == bsc_of(seed, bd) == bytes.fromhex(V["commitments"]["bsc"]) and named["psc"][0][1] == pscv
        == bytes.fromhex(V["commitments"]["psc"]), f"{t} bsc = AES(secret_seed, 'nym/b'||01||birth_date) || AES(secret_seed, 'nym/b'||02||0); psc {'from private_seed' if h['private_seed'] else 'is 32 zero bytes'}")
-    if name == "item_reordered":
-        ok(cbor2.dumps(cbor2.loads(mb)) != mb, f"{t} MSO heads longer than the shortest form in places")
     if mso["docType"] != NYM_DOCTYPE:
         ok(set(mso["valueDigests"]) - {NS}, f"{t} other namespaces beside {NS}: {sorted(set(mso['valueDigests']) - {NS})}")
     dpub = point(int.from_bytes(dk[-2], "big"), y)
@@ -385,13 +388,12 @@ for inst in ST["instances"]:
         ok(alone == "accept", f"{t} without check '{exp['check']}' the statement accepts: that check alone stops the case")
 
 # ---------------------------------------------------------------- numbers quoted by the system file
-def log2_union(ls):
-    return math.log2(sum(2.0 ** (-8 * len(l)) for l in ls))
 print()
-for nm, ls in (("validFrom", VALID_FROM_LABELS), ("validUntil", VALID_UNTIL_LABELS)):
-    print(f"NUMBER label {nm}: {len(ls)} head forms; shortest {min(map(len, ls))} bytes; chance per offset "
-          f"2^{log2_union(ls):.2f}; over 65,536 offsets 2^{16 + log2_union(ls):.2f}")
-print(f"NUMBER elementIdentifier: {len(b'elementIdentifier')} bytes; chance inside a random of R bytes (R-16)*2^-136, "
+for nm, lab in (("validFrom", VALID_FROM_LABEL), ("validUntil", VALID_UNTIL_LABEL)):
+    print(f"NUMBER label {nm}: {len(lab)} bytes; chance per offset 2^-{8 * len(lab)}; "
+          f"over 65,536 offsets 2^-{8 * len(lab) - 16}")
+print(f"NUMBER elementIdentifier: {len(b'elementIdentifier')} bytes, {len(IDENTIFIER_LABEL)} bytes with the head of 'bsc'; "
+      f"chance inside a random of R bytes (R-16)*2^-136, "
       f"R = 32: 2^{math.log2(16) - 136:.0f}")
 seed = "nym_auth/v1/mdoc-v07-item/longfellow"
 print(f"NUMBER transcript seed {seed!r}: {len(seed.encode())} bytes")

@@ -10,14 +10,15 @@ Honest credentials:
   item_iso          docType eu.europa.ec.eudi.nym_auth.1. MSO keys in the order of the ISO/IEC 18013-5
                     CDDL, item keys digestID, random, elementIdentifier, elementValue, shortest heads.
   item_reordered    docType eu.europa.ec.eudi.nym_auth.1. Other MSO, validityInfo, deviceKey and item
-                    key orders, expectedUpdate, longer heads, 32-byte random, non-sequential digestIDs,
-                    psc of 32 zero bytes, device key with odd y.
+                    key orders, expectedUpdate, 32-byte random, non-sequential digestIDs, psc of 32
+                    zero bytes, device key with odd y. Shortest heads.
   pid               docType eu.europa.ec.eudi.pid.1. Its own data elements beside bsc and psc.
 Credentials of the cheat vectors (bytes an issuer signs; the holder chose some values):
   cheat_psc_as_bsc  item layout. The holder sent a bsc commitment over its own key as its psc.
   cheat_portrait    pid. The holder-supplied portrait embeds an identifier "bsc" and a commitment.
   cheat_decoy       decoy-digest layout. The holder sent the digest of a fake bsc item as its psc.
   foreign_bsc       pid with a second bsc item, holder-chosen, in the namespace org.example.loyalty.
+  long_head         item_iso with a 2-byte head on the key "validUntil", which ISO/IEC 18013-5 forbids.
 
 Files:
   vectors_<name>.json, issuer_signed_<name>.cbor, mso_<name>.cbor     every credential
@@ -92,7 +93,7 @@ def enc(x):
     if isinstance(x, dict): return head(5, len(x)) + b"".join(enc(a) + enc(b) for a, b in x.items())
     raise TypeError(type(x))
 
-tag24 = lambda b, size=None: Tg(24, Bs(b, size))
+tag24 = lambda b: Tg(24, Bs(b))
 
 # ---------------------------------------------------------------- primitives
 def aes(key, block):                               # AES-128-Enc: FIPS 197, one block, no mode
@@ -213,15 +214,10 @@ def age_bounds(D, rng):
 PROOF_TIME = "2026-10-27T12:00:00Z"
 
 # ---------------------------------------------------------------- credentials
-def item(digest_id, rnd, ident, value, order=("digestID", "random", "elementIdentifier", "elementValue"), sizes=None):
-    """IssuerSignedItemBytes: tag 24 on the bstr of the item map. `sizes` chooses head sizes."""
-    s = sizes or {}
-    fields = {"digestID": U(digest_id, s.get("digestID")), "random": Bs(rnd, s.get("random")),
-              "elementIdentifier": Tx(ident, s.get("identifier")),
-              "elementValue": value if isinstance(value, C) else Bs(value, s.get("value"))}
-    key_sizes = s.get("keys", {})
-    body = enc(Mp([(Tx(k, key_sizes.get(k)), fields[k]) for k in order], s.get("map")))
-    return enc(tag24(body, s.get("bstr")))
+def item(digest_id, rnd, ident, value, order=("digestID", "random", "elementIdentifier", "elementValue")):
+    """IssuerSignedItemBytes: tag 24 on the bstr of the item map, its keys in `order`."""
+    fields = {"digestID": digest_id, "random": rnd, "elementIdentifier": ident, "elementValue": value}
+    return enc(tag24(enc(Mp([(k, fields[k]) for k in order]))))
 
 def rnd_for(cred, ident, n):
     return sha256(f"nym_auth TEST random {cred} {ident}".encode())[:n]
@@ -240,8 +236,8 @@ def iso_mso(doc_type, value_digests, dev, validity):
         ("validityInfo", Mp(vinfo)),
     ]))
 
-def finish(cname, doc_type, mso, name_spaces, dev, payload_size=None, honest=True, layout="item", extra=None):
-    payload = enc(tag24(mso, payload_size))
+def finish(cname, doc_type, mso, name_spaces, dev, honest=True, layout="item", extra=None):
+    payload = enc(tag24(mso))
     prot = enc({1: -7})
     S = enc(["Signature1", prot, b"", payload])
     sig = sign(ds_key, S)
@@ -287,12 +283,13 @@ def finish(cname, doc_type, mso, name_spaces, dev, payload_size=None, honest=Tru
 CREDENTIALS = {
     "item_iso": "docType eu.europa.ec.eudi.nym_auth.1; MSO keys in the ISO/IEC 18013-5 CDDL order; shortest heads.",
     "item_reordered": ("docType eu.europa.ec.eudi.nym_auth.1; other MSO, validityInfo, deviceKey and item key orders; "
-                       "expectedUpdate; longer heads; 32-byte random; psc is 32 zero bytes; device key with odd y."),
+                       "expectedUpdate; 32-byte random; psc is 32 zero bytes; device key with odd y; shortest heads."),
     "pid": "docType eu.europa.ec.eudi.pid.1 with its own data elements beside bsc and psc.",
     "cheat_psc_as_bsc": "item layout; the holder sent a bsc commitment over its own key and birth date as its psc.",
     "cheat_portrait": "pid; the holder-supplied portrait embeds the bytes 'elementIdentifier' 63 'bsc' and a bsc commitment.",
     "cheat_decoy": "decoy-digest layout; the holder sent the digest of a fake bsc item as its psc.",
     "foreign_bsc": "pid; a second bsc item, with a holder-chosen value, in the namespace org.example.loyalty.",
+    "long_head": "as item_iso, with the head 78 0A on the key 'validUntil': no shortest head, so no ISO/IEC 18013-5 encoding.",
 }
 
 def openings(private):
@@ -334,29 +331,27 @@ built["item_iso"] = finish("item_iso", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], d
                            extra=honest_extra(psc_real, True))
 items_of["item_iso"] = (it_b, it_p)
 
-# item_reordered: other key orders, longer heads, expectedUpdate after validUntil
+# item_reordered: other key orders, shortest heads, expectedUpdate after validUntil
 RE_VALIDITY = {"signed": "2026-10-20T00:00:00Z", "validFrom": "2026-10-27T00:00:00Z",
                "validUntil": "2027-10-27T00:00:00Z", "expectedUpdate": "2028-04-27T00:00:00Z"}
 re_order = ("elementValue", "elementIdentifier", "random", "digestID")
-re_sizes = {"bstr": 2, "map": 1, "digestID": 1, "identifier": 1, "value": 2,
-            "keys": {"elementValue": 1, "elementIdentifier": 1}}
-it_b = item(7, rnd_for("item_reordered", "bsc", 32), "bsc", bsc, re_order, re_sizes)
-it_p = item(3, rnd_for("item_reordered", "psc", 32), "psc", bytes(32), re_order, re_sizes)
+it_b = item(7, rnd_for("item_reordered", "bsc", 32), "bsc", bsc, re_order)
+it_p = item(3, rnd_for("item_reordered", "psc", 32), "psc", bytes(32), re_order)
 dx, dy = xy(dev_odd.public_key())
 mso = enc(Mp([
     ("validityInfo", Mp([
-        (Tx("validUntil", 1), Tg(0, Tx(RE_VALIDITY["validUntil"], 1), 1)),
+        ("validUntil", Tg(0, Tx(RE_VALIDITY["validUntil"]))),
         ("expectedUpdate", Tg(0, Tx(RE_VALIDITY["expectedUpdate"]))),
         ("validFrom", Tg(0, Tx(RE_VALIDITY["validFrom"]))),
-        ("signed", Tg(0, Tx(RE_VALIDITY["signed"], 2), 2)),
-    ], 1)),
+        ("signed", Tg(0, Tx(RE_VALIDITY["signed"]))),
+    ])),
     ("docType", NYM_DOCTYPE),
-    ("deviceKeyInfo", {"deviceKey": Mp([(-1, 1), (1, 2), (-3, bool(dy[-1] & 1)), (Neg(-2, 1), Bs(dx, 4))])}),
-    ("valueDigests", Mp([(Tx(NS, 1), Mp([(3, Bs(sha256(it_p), 2)), (U(7, 1), Bs(sha256(it_b), 2))]))])),
+    ("deviceKeyInfo", {"deviceKey": Mp([(-1, 1), (1, 2), (-3, bool(dy[-1] & 1)), (-2, dx)])}),
+    ("valueDigests", Mp([(NS, Mp([(3, sha256(it_p)), (7, sha256(it_b))]))])),
     ("digestAlgorithm", "SHA-256"),
     ("version", "1.0"),
-], 1))
-built["item_reordered"] = finish("item_reordered", NYM_DOCTYPE, mso, [(NS, [it_p, it_b])], dev_odd, payload_size=4,
+]))
+built["item_reordered"] = finish("item_reordered", NYM_DOCTYPE, mso, [(NS, [it_p, it_b])], dev_odd,
                                  extra=honest_extra(bytes(32), False))
 items_of["item_reordered"] = (it_b, it_p)
 
@@ -422,6 +417,21 @@ built["foreign_bsc"] = finish("foreign_bsc", PID_DOCTYPE, mso, [(PID_NS, fb_its)
                               dev_even, honest=False)
 items_of["foreign_bsc"] = (it_b, it_p, it_f)
 
+# long_head: item_iso with the head 78 0A on the key "validUntil"
+it_b = item(0, rnd_for("long_head", "bsc", 16), "bsc", bsc)
+it_p = item(1, rnd_for("long_head", "psc", 16), "psc", psc_real)
+dx, dy = xy(dev_even.public_key())
+mso = enc(Mp([
+    ("version", "1.0"), ("digestAlgorithm", "SHA-256"),
+    ("valueDigests", {NS: {0: sha256(it_b), 1: sha256(it_p)}}),
+    ("deviceKeyInfo", {"deviceKey": {1: 2, -1: 1, -2: dx, -3: bool(dy[-1] & 1)}}),
+    ("docType", NYM_DOCTYPE),
+    ("validityInfo", Mp([("signed", Tg(0, Tx(VALIDITY["signed"]))), ("validFrom", Tg(0, Tx(VALIDITY["validFrom"]))),
+                         (Tx("validUntil", 1), Tg(0, Tx(VALIDITY["validUntil"])))])),
+]))
+built["long_head"] = finish("long_head", NYM_DOCTYPE, mso, [(NS, [it_b, it_p])], dev_even, honest=False)
+items_of["long_head"] = (it_b, it_p)
+
 # ---------------------------------------------------------------- statement instances
 def text_offset(buf, needle):
     assert buf.count(needle) == 1, needle
@@ -436,24 +446,24 @@ def honest_positions(cname, S, it_b, it_p, dev, labels):
     return {"bsc_digest": text_offset(S, sha256(it_b)), "psc_digest": text_offset(S, sha256(it_p)),
             "device_key_x": text_offset(S, dx),
             "validFrom": date_position(S, labels["validFrom"]), "validUntil": date_position(S, labels["validUntil"]),
-            "bsc_identifier": text_offset(it_b, b"elementIdentifier") + 17 + labels["identifier_head"],
+            "bsc_identifier": text_offset(it_b, b"elementIdentifier") + 18,
             "bsc_value": text_offset(it_b, bsc),
-            "psc_identifier": text_offset(it_p, b"elementIdentifier") + 17 + labels["identifier_head"]}
+            "psc_identifier": text_offset(it_p, b"elementIdentifier") + 18}
 
 def shortest_labels(validity):
     return {"validFrom": b"\x69validFrom\xc0\x74" + validity["validFrom"].encode(),
-            "validUntil": b"\x6avalidUntil\xc0\x74" + validity["validUntil"].encode(), "identifier_head": 1}
+            "validUntil": b"\x6avalidUntil\xc0\x74" + validity["validUntil"].encode()}
 
 LABELS = {
     "item_iso": shortest_labels(VALIDITY),
-    "item_reordered": {"validFrom": b"\x69validFrom\xc0\x74" + RE_VALIDITY["validFrom"].encode(),
-                       "validUntil": b"\x78\x0avalidUntil\xd8\x00\x78\x14" + RE_VALIDITY["validUntil"].encode(),
-                       "identifier_head": 2},
+    "item_reordered": shortest_labels(RE_VALIDITY),
     "pid": shortest_labels(PID_VALIDITY),
     "cheat_psc_as_bsc": shortest_labels(VALIDITY),
     "cheat_portrait": shortest_labels(PID_VALIDITY),
     "cheat_decoy": shortest_labels(VALIDITY),
     "foreign_bsc": shortest_labels(PID_VALIDITY),
+    "long_head": {"validFrom": b"\x69validFrom\xc0\x74" + VALIDITY["validFrom"].encode(),
+                  "validUntil": b"\x78\x0avalidUntil\xc0\x74" + VALIDITY["validUntil"].encode()},
 }
 
 def public(cname, proof_time, rng, seed, channel="redirect"):
@@ -534,7 +544,7 @@ pos = dict(base, validUntil=date_position(S, b"\x6eexpectedUpdate\xc0\x74" + RE_
 add("expectedUpdate_as_validUntil", cn, "proof_time lies after validUntil and before expectedUpdate. The validUntil read points at expectedUpdate.",
     public(cn, "2028-01-15T12:00:00Z", "13-17", secret_seed, "dcapi"),
     witness(cn, pos, secret_seed, birth_date, it_b, it_p, channel="dcapi"), "refuse", "validUntil_label")
-pos = dict(base, validFrom=date_position(S, b"\x66signed\xd9\x00\x00\x79\x00\x14" + RE_VALIDITY["signed"].encode()))
+pos = dict(base, validFrom=date_position(S, b"\x66signed\xc0\x74" + RE_VALIDITY["signed"].encode()))
 add("signed_as_validFrom", cn, "proof_time lies after signed and before validFrom. The validFrom read points at signed.",
     public(cn, "2026-10-24T12:00:00Z", "13-17", secret_seed, "dcapi"),
     witness(cn, pos, secret_seed, birth_date, it_b, it_p, channel="dcapi"), "refuse", "validFrom_label")
@@ -560,6 +570,12 @@ pos["validUntil"] = len(S) + len(forged) - 20
 add("read_beyond_sig_structure", cn, "The prover appends a forged validUntil after the Sig_structure and points the validUntil read at it.",
     public(cn, "2028-01-15T12:00:00Z", "13-17", secret_seed),
     witness(cn, pos, secret_seed, birth_date, it_b, it_p, S_buffer=S + forged), "refuse", "bounds")
+
+# a long head at a label that the circuit reads
+cn = "long_head"; it_b, it_p = items_of[cn]; S = built[cn]["S"]
+pos = honest_positions(cn, S, it_b, it_p, built[cn]["dev"], LABELS[cn])
+add("long_head_at_validUntil", cn, "The MSO puts the head 78 0A on the key 'validUntil'. The positions are those of the values.",
+    public(cn, PROOF_TIME, "13-17", secret_seed), witness(cn, pos, secret_seed, birth_date, it_b, it_p), "refuse", "validUntil_label")
 
 # non-vector: a bsc item in a foreign namespace, signed by the same issuer with a holder-chosen value
 cn = "foreign_bsc"; it_b, it_p, it_f = items_of[cn]; S = built[cn]["S"]
