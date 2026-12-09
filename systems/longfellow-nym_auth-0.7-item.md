@@ -206,11 +206,11 @@ I_b for these windows only:
 
 1. The digest of an item that the issuer signed. Checks 4 and 5 then make I_b an item named
    `bsc`.
-2. A value that the holder chose. Issuer rule 5 leaves the device key's coordinates as the only
-   ones in S. Checks 3, 6 and 10 need three windows in three roles: two known digests, and the x
-   of a key with a known discrete logarithm. The coordinates fix one point, so they fill one role
-   at most. A coordinate that is a known digest belongs to a point whose discrete logarithm nobody
-   knows.
+2. A value that the holder chose. Issuer rule 5 leaves the device key's coordinates, a point of
+   P-256, as the only ones in S. Checks 3, 6 and 10 need three windows in three roles: two known
+   digests, and the x of a key with a known discrete logarithm. The coordinates fix one point, so
+   they fill one role at most. A coordinate that is a known digest belongs to a point whose
+   discrete logarithm nobody knows.
 3. The `psc` digest of a decoy-digest MSO, which the holder chose. The paragraph on I_p shows that
    checks 6 and 7 stop this case.
 
@@ -268,12 +268,20 @@ the place of a digest, which is a SHA-256 output. Its opening needs the key sear
 evaluations.
 
 **The device key's x at p_x.** Check 10 needs the private key of (x, y). Issuer rule 5 leaves the
-device key's coordinates as the only values in S that the holder chose. The `deviceKey` holds no
-other label (nym_auth, Item layout). A window with a known discrete logarithm needs bytes that the
-prover chose. So x is the device key's x (`digest_window_as_device_x`). A label check before x
-would stop no further attack, so the circuit has none. The circuit takes y as a private input,
-whatever its form in the `deviceKey`. The curve equation limits y to the two points with that x. A
-signature under (x, −y) needs the private key −d, which only the holder of d has.
+device key's coordinates, a point of P-256, as the only values in S that the holder chose. The
+`deviceKey` holds no other label (nym_auth, Item layout). Without the point clause, two cases would
+pass:
+
+* A y that is no coordinate of the point is a free 32-byte window, because the circuit never reads
+  y (`y_bstr_off_curve_holds_label`, a non-vector).
+* A coordinate of a larger curve can hold a label beside the x of a P-256 key that the holder holds
+  (`p521_device_key_holds_label_and_p256_x`, a non-vector).
+
+A window with a known discrete logarithm needs bytes that the prover chose. So x is the device key's
+x (`digest_window_as_device_x`). A label check before x would stop no further attack, so the circuit
+has none. The circuit takes y as a private input, whatever its form in the `deviceKey`. The curve
+equation limits y to the two points with that x. A signature under (x, −y) needs the private key −d,
+which only the holder of d has.
 
 **`validFrom` and `validUntil` at p_f and p_u.** Checks 8 and 9 put the key and the heads of the
 tag and the text string before the 20 characters. In S (issuer rule 1), these label bytes can lie
@@ -285,8 +293,8 @@ in four places:
   date (`protected_header_validUntil`, a non-vector). Without it, a text string that ends in
   `'jvalidUntil'` or `'ivalidFrom'` would match too, because 6A is `j` and 69 is `i`.
 * Inside a text string: never, because the byte C0 is never valid in UTF-8.
-* Inside a byte string. Issuer rule 5 leaves the device key's coordinates as the only ones that the
-  holder chose. A `kid` that the holder chose could hold a label and a later date
+* Inside a byte string. Issuer rule 5 leaves the device key's coordinates, a point of P-256, as the
+  only ones that the holder chose. A `kid` that the holder chose could hold a label and a later date
   (`device_key_kid_validUntil`, a non-vector). Digests and coordinates are uniformly distributed, so
   a match there happens by chance.
 
@@ -327,6 +335,9 @@ holder may therefore prove over another credential of a listed issuer, such as a
 for a query that names a PID. Issuer rule 8 makes every `bsc` of a subject commit to one
 `secret_seed` and to the verified birth date. The proof then states the same facts about the
 subject, whichever credential it reads (`other_credential_type_for_pid_query`, a non-vector).
+Rule 8 holds over the credentials whose validity periods overlap, because the proof checks no
+revocation. Two such credentials with two birth dates let the holder choose
+(`birth_date_correction_overlap`, a non-vector).
 
 **Reads after S.** The prover places S in a buffer of L_S,max bytes. Bytes after the length of S
 are no input of e. Check 2 keeps every read inside S (`read_beyond_sig_structure`).
@@ -362,6 +373,9 @@ of its input.
 | `two_holder_value_digests` | `two_holder_digests` | accepted; a non-vector, closed by issuer rule 5 |
 | `indefinite_key_in_other_item` | `indefinite_key` | accepted; a non-vector, closed by issuer rule 1 |
 | `other_credential_type_for_pid_query` | `other_type` | accepted; a non-vector, closed by issuer rule 8 |
+| `birth_date_correction_overlap` | `correction_overlap` | accepted; a non-vector, closed by issuer rule 8 |
+| `y_bstr_off_curve_holds_label` | `y_off_curve` | accepted; a non-vector, closed by issuer rule 5 |
+| `p521_device_key_holds_label_and_p256_x` | `p521_key` | accepted; a non-vector, closed by issuer rule 5 |
 
 The verifier checks the reason of each refusal. It also runs each cheat vector without its check,
 and the statement then accepts. So each check alone stops its case. For each credential, the
@@ -403,9 +417,8 @@ e2                        = SHA-256(CBOR(message))
 * The certificate key is the uncompressed P-256 point Q. Its algorithm is `id-ecPublicKey`. Its
   curve is `prime256v1`.
 * The signature circuit proves the ECDSA signature of `issuerAuth` on e under Q.
-* The Verifier validates that certificate against its trust configuration at its own clock.
-* The Verifier validates it against the issuers that it lists for this system. Each of them
-  follows the issuer duties of nym_auth, Item layout.
+* The Verifier validates that certificate at its own clock, against the issuers that it lists for
+  this system. Each of them follows the issuer duties of nym_auth, Item layout.
 
 ## 7. Witness
 

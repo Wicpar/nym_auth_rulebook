@@ -168,7 +168,8 @@ layout alone keeps the duties of the rest of this rulebook.
 1. It MUST encode the MSO and every `IssuerSignedItem` as well-formed CBOR (RFC 8949), in
    conformance with ISO/IEC 18013-5. Every data item MUST have definite length and the shortest
    head: the preferred serialization of RFC 8949, Section 4.1. ISO/IEC DIS 18013-5:2025 requires
-   this. ISO/IEC 18013-5:2021 requires it for integers and lengths.
+   this. ISO/IEC 18013-5:2021 requires definite lengths, and the shortest form for integers and
+   lengths.
 
    ISO/IEC 18013-5:2021, 8.1 states three rules:
    * "integers (major types 0 and 1) shall be as small as possible;"
@@ -184,13 +185,15 @@ layout alone keeps the duties of the rest of this rulebook.
 4. Every data element named `psc` that it signs, in any namespace, MUST hold 32 zero bytes or the
    `psc` it accepted for the subject (One `psc` per subject).
 5. It MUST NOT sign a `Sig_structure` that holds a value the holder chose, other than the x- and
-   y-coordinates of the device key. The `psc` of the decoy-digest layout is the one exception. A
-   `Sig_structure` holds the protected header and the MSO.
+   y-coordinates of the device key, a point of P-256. The `psc` of the decoy-digest layout is the
+   one exception. A `Sig_structure` holds the protected header and the MSO.
 6. It MUST NOT sign a `Sig_structure` that holds a `tdate` other than the values of `signed`,
    `validFrom`, `validUntil` and `expectedUpdate` in `validityInfo`.
 7. Its Document Signer keys MUST sign MSOs only.
 8. Every `bsc` that it signs for a subject MUST commit to one `secret_seed` and to the birth date
-   that it verified for the subject. This holds over all the credentials that it issues.
+   that it verified for the subject. This holds over all its credentials for the subject whose
+   validity periods overlap. The proof checks no revocation, so a corrected birth date or a new
+   `secret_seed` waits until the older credentials expire.
 
 A circuit for this layout validates no CBOR structure and checks none of these rules. In particular,
 it does not check that `bsc` and `psc` are unique. The issuer carries these duties. The Verifier
@@ -437,7 +440,8 @@ rulebook names them with their CBOR types, and its proof backend carries them in
   * `mso_mdoc`: each element is a DER-encoded Document Signer certificate.
   * `bbs_cd`: the set holds one BBS issuer public key, 96 bytes in the ETSI encoding. A BBS proof
     verifies under one key, so it reveals the issuer.
-* The Verifier MUST validate every element of `issuer_key_set` against its trust configuration.
+* The Verifier MUST validate every element of `issuer_key_set` against the issuers that it lists
+  for the presentation's system.
 * `proof_time` has the form `YYYY-MM-DDTHH:MM:SSZ`: 20 characters, uppercase `T` and `Z`, a valid
   calendar date, and the time `HH:MM:SS` with HH 00–23, MM 00–59 and SS 00–59. The Verifier MUST
   reject a `proof_time` of another form, such as one with the leap second 60 or with lowercase `t`
