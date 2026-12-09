@@ -147,17 +147,36 @@ These rules of the compact profile hold in the item layout too:
 
 Approved circuits for this layout MUST accept any encoding of the MSO, and of these two data
 elements, that conforms to ISO/IEC 18013-5. A system rulebook gives the largest `Sig_structure` and
-items that its circuits read. The positions of the values that a circuit reads are private inputs.
-A system MUST keep them private, because public positions reveal the issuer's MSO layout and
-fingerprint the credential.
+items that its circuits read.
+
+* The heads of such an encoding have the shortest form (Issuer duties, rule 1).
+* Its map keys, and the fields of each item, may come in any order. ISO/IEC 18013-5:2021, 8.1
+  states: "The fourth rule regarding sorting of map keys is not required." ISO/IEC DIS
+  18013-5:2025, 8.3 recommends that sorting only.
+
+The positions of the values that a circuit reads are private inputs. A system MUST keep them
+private, because public positions reveal the issuer's MSO layout and fingerprint the credential.
 
 ### Issuer duties
 
 An issuer whose Document Signer keys a Verifier trusts for `nym_auth` follows these rules. They
 apply to every credential it signs, whatever its type:
 
-1. It MUST encode the MSO and the `bsc` and `psc` items as well-formed CBOR (RFC 8949) of definite
-   length, in conformance with ISO/IEC 18013-5.
+1. It MUST encode the MSO and the `bsc` and `psc` items as well-formed CBOR (RFC 8949), in
+   conformance with ISO/IEC 18013-5. Every data item MUST have definite length and the shortest
+   head: the preferred serialization of RFC 8949, Section 4.2.1. ISO/IEC 18013-5 requires this.
+
+   ISO/IEC 18013-5:2021, 8.1 states three rules:
+   * "integers (major types 0 and 1) shall be as small as possible;"
+   * "the expression of lengths in major types 2 through 5 shall be as short as possible;"
+   * "indefinite-length items shall be made into definite-length items."
+
+   ISO/IEC DIS 18013-5:2025, 8.3 states: "The first two restrictions of core deterministic encoding
+   as defined in section 4.2.1 of RFC 8949 shall be implemented. These are the requirements related
+   to preferred serialization and indefinite-length items."
+
+   The 2021 rules name integers and lengths. Rule 1 also gives tags the shortest head, as
+   preferred serialization does.
 2. It MUST issue at most one `bsc` item and one `psc` item per credential, over all namespaces.
 3. It MUST NOT sign a data element named `bsc`, in any namespace, whose value it did not compute
    under this rulebook.

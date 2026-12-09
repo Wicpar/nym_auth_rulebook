@@ -53,6 +53,8 @@ The circuits read credentials in the item layout (nym_auth, Item layout) with th
 * The device key is a P-256 key.
 * The issuer's `Sig_structure` S has at most L_S,max bytes.
 * The `bsc` item and the `psc` item have at most L_I,max bytes each.
+* Every data item of the MSO, I_b and I_p has its shortest head (nym_auth, Item layout, issuer
+  rule 1).
 
 L_S,max and L_I,max are to be published with the artifact (Section 8). The Wallet rejects any
 other credential with `credential_form`.
@@ -64,9 +66,7 @@ These names hold in the rest of this document:
   `payload`.
 * I_b and I_p are the `IssuerSignedItemBytes` of the `bsc` and `psc` items, as `IssuerSigned`
   holds them.
-* h(t, n) is any head of major type t with argument n (RFC 8949, Section 3). The argument sits in
-  the initial byte, or in 1, 2, 4 or 8 following bytes.
-* `'text'` is the ASCII bytes of text, and `‖` joins bytes.
+* Hex bytes are in capitals, `'text'` is the ASCII bytes of text, and `‖` joins bytes.
 
 ## 3. Prover-supplied values
 
@@ -162,12 +162,15 @@ It keeps these checks, each with the attack it stops and the vector of Section 4
 | 2 | Every value of the table above, and every label byte below, lies inside S, I_b or I_p. | A read of bytes that no hash covers, such as bytes after S (`read_beyond_sig_structure`). |
 | 3 | The 32 bytes at p_db of S are SHA-256(I_b). | A fake `bsc` item at a window that is no digest (`fake_item_at_window`). |
 | 4 | I_b holds the 17 bytes `'elementIdentifier'` exactly once. | An identifier `'bsc'` that the holder placed inside the value of another item (`identifier_in_holder_value`). |
-| 5 | The bytes before p_ib of I_b are `'elementIdentifier'` ‖ h(3, 3), and the 3 bytes at p_ib are `'bsc'`. | Another item's digest, such as the `psc` item with a `bsc` commitment as its value (`other_item_digest`). |
+| 5 | The 18 bytes before p_ib of I_b are `'elementIdentifier' 63`, and the 3 bytes at p_ib are `'bsc'`. | Another item's digest, such as the `psc` item with a `bsc` commitment as its value (`other_item_digest`). |
 | 6 | The 32 bytes at p_dp of S are SHA-256(I_p). | A decoy-digest MSO whose `psc` the holder chose as the digest of a fake `bsc` item (`decoy_mso`). |
-| 7 | The bytes before p_ip of I_p are `'elementIdentifier'` ‖ h(3, 3), and the 3 bytes at p_ip are `'psc'`. | The same MSO, with the fake `bsc` item read as I_p too (`decoy_mso_one_item`). |
-| 8 | The bytes before p_f of S are h(3, 9) ‖ `'validFrom'` ‖ h(6, 0) ‖ h(3, 20). | `signed` or another date read as `validFrom` (`signed_as_validFrom`). |
-| 9 | The bytes before p_u of S are h(3, 10) ‖ `'validUntil'` ‖ h(6, 0) ‖ h(3, 20). | `expectedUpdate` or another date read as `validUntil` (`expectedUpdate_as_validUntil`). |
+| 7 | The 18 bytes before p_ip of I_p are `'elementIdentifier' 63`, and the 3 bytes at p_ip are `'psc'`. | The same MSO, with the fake `bsc` item read as I_p too (`decoy_mso_one_item`). |
+| 8 | The 12 bytes before p_f of S are `69 'validFrom' C0 74`. | `signed` or another date read as `validFrom` (`signed_as_validFrom`). |
+| 9 | The 13 bytes before p_u of S are `6A 'validUntil' C0 74`. | `expectedUpdate` or another date read as `validUntil` (`expectedUpdate_as_validUntil`). |
 | 10 | The signature circuit verifies the device signature on e2 under (x, y), with x the 32 bytes at p_x of S. | A key other than the device key (`digest_window_as_device_x`). |
+
+Each label holds its heads in the shortest form, as issuer rule 1 requires. A label with a longer
+head fails its check (`long_head_at_validUntil`).
 
 Every other well-formedness property of S, I_b and I_p is the issuer's duty (nym_auth, Item
 layout). The circuit does not validate the CBOR structure. It does not check that `bsc` and `psc`
@@ -204,7 +207,7 @@ Any other window needs a SHA-256 preimage (`fake_item_at_window`).
 
 **The identifier at p_ib.** In a well-formed item (issuer rule 1), the key `elementIdentifier` holds
 the 17 bytes `'elementIdentifier'`. Check 4 admits one occurrence, so the bytes of check 5 are that
-key. h(3, 3) then fixes the identifier to the text string `"bsc"`. Without check 4, the holder can
+key. The head 63 then fixes the identifier to the 3-character text string `"bsc"`. Without check 4, the holder can
 place the bytes and a commitment inside another item's value. A portrait that the holder supplies
 is an example (`identifier_in_holder_value`). Check 5 refuses every item with another identifier,
 the `psc` item included (`other_item_digest`). The holder chooses the value of `psc`, so it can
@@ -257,17 +260,16 @@ bytes can lie in four places:
   `validUntil` matches check 9.
 * Before a date elsewhere in the MSO. Issuer rule 6 forbids such a date. A text string that ends
   in `'validUntil'` would otherwise match too.
-* Inside a text string: never. h(6, 0) is 0xC0, or 0xD8 to 0xDB followed by 0x00. Neither form
-  is valid UTF-8.
+* Inside a text string: never, because the byte C0 is never valid in UTF-8.
 * Inside a byte string. Issuer rule 5 leaves the device key as the only one that the holder chose.
   Digests and x are uniformly distributed, so a match there happens by chance.
 
-The chance of a match at one offset of random bytes, summed over the 125 head forms of each label:
+The chance of a match at one offset of random bytes:
 
-| Label | Shortest form | Chance per offset | Over 65,536 offsets |
+| Label | Bytes | Chance per offset | Over 65,536 offsets |
 | :-- | --: | --: | --: |
-| `validFrom` | 12 bytes | 2^-95.98 | 2^-79.98 |
-| `validUntil` | 13 bytes | 2^-103.98 | 2^-87.98 |
+| `validFrom` | 12 | 2^-96 | 2^-80 |
+| `validUntil` | 13 | 2^-104 | 2^-88 |
 
 The key texts separate the two bounds from `signed` and `expectedUpdate` (`signed_as_validFrom`,
 `expectedUpdate_as_validUntil`).
@@ -317,6 +319,7 @@ positions and witness.
 | `expectedUpdate_as_validUntil` | `item_reordered` | refused by check 9 |
 | `digest_window_as_device_x` | `pid` | refused by check 10 |
 | `read_beyond_sig_structure` | `item_iso` | refused by check 2 |
+| `long_head_at_validUntil` | `long_head` | refused by check 9 |
 | `foreign_namespace_bsc` | `foreign_bsc` | accepted; a non-vector, closed by issuer rule 3 |
 
 The verifier checks the reason of each refusal. It also runs each cheat vector without its check,
@@ -380,13 +383,12 @@ It computes E, C, H and e2 as the Verifier does.
    * `validFrom` ≤ `proof_time` ≤ `validUntil`;
    * the birth date lies in [E, C];
    * the device signature verifies under the MSO's device key.
-2. It decodes S, I_b and I_p, and takes the positions of Section 4.1 from them. For each label of
-   checks 5, 7, 8 and 9, it takes the head forms that the credential uses.
+2. It decodes S, I_b and I_p, and takes the positions of Section 4.1 from them.
 3. It builds both input vectors. The number of each kind of input is to be published with the
    artifact (Section 8). The hash circuit's private inputs are:
    * the 208 bits of `secret_seed` ‖ `birth_date`;
    * S, I_b and I_p, with their lengths;
-   * the positions of Section 4.1, and the head forms of the labels;
+   * the positions of Section 4.1;
    * 2 × 47 validity-difference bits and 2 × 27 age-difference bits;
    * the SHA-256 compression traces of S, I_b and I_p;
    * the AES trace of four encryptions under `secret_seed`;
