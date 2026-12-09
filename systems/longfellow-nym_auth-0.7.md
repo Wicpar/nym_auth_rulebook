@@ -233,8 +233,13 @@ It computes E, C, H and e2 as the Verifier does.
 
 ## 8. Artifacts
 
-The Wallet and Verifier apps carry these artifacts built in. Each app MUST hold them with these
-SHA-256 values and sizes. The reference copies are in readdit at the commit of Section 10, in
+The Wallet and Verifier apps use these artifacts.
+
+* An app MAY obtain an artifact from any source: built in, local storage, or a web location.
+* Before use, the app MUST check the artifact's size and SHA-256 against the table below.
+* The app MUST refuse an artifact that does not match.
+
+The reference copies are in readdit at the commit of Section 10, in
 `native/longfellow/nym-auth-zk-v07/circuits/`.
 
 | Artifact | SHA-256 | Bytes |
