@@ -11,8 +11,9 @@ date: "2026-11-03"
 ## Scope
 
 `nym_auth` is a natural-person attestation for anonymous and pseudonymous authentication. It has an
-ISO/IEC 18013-5 form (`eu.europa.ec.eudi.nym_auth.1`) and a BBS form
-(`eu.europa.ec.eudi.nym_auth.bbs.1`). With it, a Holder proves in zero knowledge:
+ISO/IEC 18013-5 form and a BBS form (`eu.europa.ec.eudi.nym_auth.bbs.1`). The ISO/IEC 18013-5 form
+has two layouts (Layouts). In the item layout, any `mso_mdoc` credential can carry it, such as a
+PID. With it, a Holder proves in zero knowledge:
 
 1. a pseudonym, for authentication, account binding and known-offender matching;
 2. date predicates over the birth date, such as age checks.
@@ -55,9 +56,10 @@ described in RFC 2119. In tables, REQ is REQUIRED, OPT is OPTIONAL and CON is CO
 > same block takes about 2^128 work to find. With the key fixed, the first block of `bsc` determines
 > `birth_date`, because AES is a permutation for each key.
 
-In the `mso_mdoc` encoding, `bsc` and `psc` are the MSO's digests (Decoy-digest layout), and
-`birth_date` is never a data element. The `bbs_cd` encoding signs `secret_seed` and `birth_date` as
-hidden attributes in place of `bsc`, and adds the device key as the attribute `device_key`.
+In the `mso_mdoc` encoding, `bsc` and `psc` are data elements or the MSO's digests, as the layout
+defines (Layouts). `birth_date` is never a data element of `eu.nym_auth.v1`. The `bbs_cd` encoding
+signs `secret_seed` and `birth_date` as hidden attributes in place of `bsc`, and adds the device key
+as the attribute `device_key`.
 
 ## Non-disclosure
 
@@ -65,8 +67,11 @@ hidden attributes in place of `bsc`, and adds the device key as the attribute `d
 
 * A Wallet Unit MUST NOT disclose `bsc` or `psc` in a presentation. A query that asks for either is
   invalid.
-* A Wallet Unit MUST NOT present a `nym_auth` attestation other than in `zkp_req`. A Credential
-  Query of another format, with or without `claims`, matches no `nym_auth` attestation.
+* A Wallet Unit MUST NOT present a credential of `docType` `eu.europa.ec.eudi.nym_auth.1` other
+  than in `zkp_req`. A Credential Query of another format, with or without `claims`, matches no such
+  credential.
+* A Wallet Unit MAY present the other data elements of an item-layout credential of another
+  `docType` in that credential's own format.
 
 ## Mobile Security Object
 
@@ -91,16 +96,104 @@ For the ISO/IEC 18013-5 form:
 
 # ISO/IEC 18013-5 encoding
 
+## Layouts
+
+An `mso_mdoc` attestation uses one of two layouts:
+
+| Layout | `bsc` and `psc` | `docType` | Encoding |
+| :--- | :--- | :--- | :--- |
+| Item layout | data elements of `eu.nym_auth.v1`, each an `IssuerSignedItem` | any | any that conforms to ISO/IEC 18013-5 |
+| Decoy-digest layout | the MSO's digests for `eu.nym_auth.v1` | `eu.europa.ec.eudi.nym_auth.1` | the compact profile |
+
+A system for `mso_mdoc` reads one layout (Systems).
+
 ## Document type and namespace
 
-The `docType` MUST be `eu.europa.ec.eudi.nym_auth.1`. The namespace in the MSO's `valueDigests`
-MUST be `eu.nym_auth.v1`.
+The namespace of `bsc` and `psc` MUST be `eu.nym_auth.v1` in both layouts. In the decoy-digest
+layout, the `docType` MUST be `eu.europa.ec.eudi.nym_auth.1`. In the item layout, the `docType` is
+that of the credential.
 
 > **NOTE:** The namespace is short on purpose. With 9 to 14 characters, the first holder-specific
 > byte of the `issuerAuth` `Sig_structure` lies after its first two SHA-256 blocks, and the whole
 > structure fits in six blocks (Compact profile).
 
+## Item layout
+
+`bsc` and `psc` are data elements of `eu.nym_auth.v1`. Each is a separate `IssuerSignedItem`:
+
+```cddl
+nym_auth_items = {
+  "bsc" => bsc_type,      ; bsc (Attributes)
+  "psc" => psc_type       ; psc, or 32 zero bytes
+}
+```
+
+`bsc_type` and `psc_type` are those of the decoy-digest layout. The MSO's `valueDigests` holds the
+digest of each item (ISO/IEC 18013-5, 9.1.2.5).
+
+The credential may be any `mso_mdoc`. It may have:
+
+* any `docType`;
+* any other namespaces and data elements;
+* any number of other digests.
+
+A PID that also carries `bsc` and `psc` is an attestation in the item layout.
+
+These rules of the compact profile hold in the item layout too:
+
+* `validityInfo` values MUST have the form `YYYY-MM-DDTHH:MM:SSZ`;
+* the device key and the Document Signer key MUST be P-256 keys;
+* `deviceKey` MUST hold y in compressed form: `true` if y is odd, `false` if y is even.
+
+Approved circuits for this layout MUST accept any encoding of the MSO, and of these two data
+elements, that conforms to ISO/IEC 18013-5. A system rulebook gives the largest `Sig_structure` and
+items that its circuits read. The positions of the values that a circuit reads are private inputs.
+A system MUST keep them private, because public positions reveal the issuer's MSO layout and
+fingerprint the credential.
+
+### Issuer duties
+
+An issuer whose Document Signer keys a Verifier trusts for `nym_auth` follows these rules. They
+apply to every credential it signs, whatever its type:
+
+1. It MUST encode the MSO and the `bsc` and `psc` items as well-formed CBOR (RFC 8949) of definite
+   length, in conformance with ISO/IEC 18013-5.
+2. It MUST issue at most one `bsc` item and one `psc` item per credential, over all namespaces.
+3. It MUST NOT sign a data element named `bsc`, in any namespace, whose value it did not compute
+   under this rulebook.
+4. Every data element named `psc` that it signs, in any namespace, MUST hold 32 zero bytes or the
+   `psc` it accepted for the subject (One `psc` per subject).
+5. It MUST NOT sign an MSO that holds a value the holder chose, other than the device key. The
+   `psc` of the decoy-digest layout is the one exception.
+6. It MUST NOT sign an MSO that holds a `tdate` other than the values of `signed`, `validFrom`,
+   `validUntil` and `expectedUpdate` in `validityInfo`.
+7. Its Document Signer keys MUST sign MSOs only.
+
+A circuit for this layout validates no CBOR structure and checks none of these rules. In particular,
+it does not check that `bsc` and `psc` are unique. The issuer carries these duties. The Verifier
+relies on them through its trust in the issuer. Its trust configuration for `nym_auth` MUST list
+only issuers that follow them.
+
+### Differences from the decoy-digest layout
+
+| Point | Item layout | Decoy-digest layout |
+| :--- | :--- | :--- |
+| Where `bsc` and `psc` sit | data elements; the MSO holds their digests | the MSO's digests themselves |
+| `IssuerSigned` | `nameSpaces` and `issuerAuth` | `issuerAuth` alone |
+| `docType` | any | `eu.europa.ec.eudi.nym_auth.1` |
+| Encoding | any that conforms to ISO/IEC 18013-5 | the compact profile |
+| What a reader verifies | `issuerAuth`, and the digest of each data element it receives | `issuerAuth`; it finds no data elements |
+| What a circuit reads | values at private positions | fields at fixed offsets |
+| Location of the commitments in Credential Auxiliary Data | `path` | `value_digest` |
+| Presentation in other formats | the other data elements, for a `docType` other than `eu.europa.ec.eudi.nym_auth.1` (Non-disclosure) | none |
+
+Both layouts share the namespace, the device key form, the digest algorithm, the validity rules and
+the functions.
+
 ## Decoy-digest layout
+
+The decoy-digest layout is the compact profile of this rulebook. It has a fixed format: a 350-byte
+MSO and a 375-byte `Sig_structure` (Compact profile).
 
 The attestation has no data elements: `IssuerSigned` has no `nameSpaces`. The MSO's `valueDigests`
 for `eu.nym_auth.v1` holds `bsc` and `psc` themselves:
@@ -195,7 +288,8 @@ the `alg` `aes-128`, with these keys `k` and messages `m`. The issuer sends `sec
 | `bsc` | `secret_seed` | `"nym/b"` ‖ 0x01 ‖ `birth_date` ‖ `"nym/b"` ‖ 0x02 ‖ 0x00×10 |
 | `psc` | `private_seed` | `"nym/p"` ‖ 0x01 ‖ 0x00×10 ‖ `"nym/p"` ‖ 0x02 ‖ 0x00×10 |
 
-An issuer of the `mso_mdoc` form MUST announce these entries in its Credential Configuration:
+An issuer of the `mso_mdoc` form MUST announce these entries in its Credential Configuration. In
+the decoy-digest layout, they locate the commitments by `value_digest`:
 
 ```json
 "auxiliary_data_supported": {
@@ -204,6 +298,17 @@ An issuer of the `mso_mdoc` form MUST announce these entries in its Credential C
                    "required": true } ],
   "to_issuer": [ { "type": "commitment", "alg": "aes-128",
                    "value_digest": { "namespace": "eu.nym_auth.v1", "digest_id": 1 } } ]
+}
+```
+
+In the item layout, they locate the commitments by `path`:
+
+```json
+"auxiliary_data_supported": {
+  "to_wallet": [ { "type": "commitment", "alg": "aes-128",
+                   "path": ["eu.nym_auth.v1", "bsc"], "required": true } ],
+  "to_issuer": [ { "type": "commitment", "alg": "aes-128",
+                   "path": ["eu.nym_auth.v1", "psc"] } ]
 }
 ```
 
@@ -238,7 +343,7 @@ A Credential Query for `nym_auth`:
 
   | `source_format` | Type member |
   | :--- | :--- |
-  | `mso_mdoc` | `doctype_value`: `"eu.europa.ec.eudi.nym_auth.1"` |
+  | `mso_mdoc` | `doctype_value`: `"eu.europa.ec.eudi.nym_auth.1"`, or any `docType` in the item layout (Layouts) |
   | `bbs_cd` | `schema_id_value`: `"eu.europa.ec.eudi.nym_auth.bbs.1"` |
 
   `schema_id_value` is defined here for `bbs_cd`: the bbs-cd-plugins schema identifier, matched
@@ -273,7 +378,8 @@ Every `nym_auth` proof, whatever its `_req` items, shows:
 
 The Verifier learns `results`, `issuer_key_set` and `proof_time`. The following MUST stay private:
 `secret_seed`, `private_seed`, `prover_input` where it is not a constant, `birth_date`, the
-issuer-signed data and digests, the issuer signature, the device key and the device signature.
+issuer-signed data and digests, the positions of the values a system reads, the issuer signature,
+the device key and the device signature.
 
 The Verifier's statement MUST contain `verifier_input`, the session binding values of the system,
 every parameter value of `_req` (for `age_check`, the bounds E and C), `proof_time` when it is
@@ -326,9 +432,10 @@ The Wallet Unit MUST take these values from the validated Request Object. The Ve
 compute the `Handover` from the Request Object it sent and, over the Digital Credentials API, its
 page's origin. It MUST NOT take any `Handover` value from the presentation.
 
-For `mso_mdoc`, the proof verifies the device signature over `DeviceAuthentication`, which holds
-the `SessionTranscript` `[null, null, Handover]`. Every system for `mso_mdoc` MUST take the device
-signature as a `deviceSignature` of ISO/IEC 18013-5, and MUST NOT accept a `deviceMac`:
+For `mso_mdoc`, the proof verifies the device signature over `DeviceAuthentication`. It holds the
+`SessionTranscript` `[null, null, Handover]` and the query's `doctype_value`. Every system for
+`mso_mdoc` MUST take the device signature as a `deviceSignature` of ISO/IEC 18013-5, and MUST NOT
+accept a `deviceMac`:
 
 * the `deviceSignature` is a `COSE_Sign1` with the detached payload `DeviceAuthenticationBytes` and
   empty external data;
@@ -362,8 +469,9 @@ proves everything in "What every proof establishes", follows Binding, and carrie
 prover-supplied values.
 
 * The system rulebook of a system for `mso_mdoc` MUST name the versions of this rulebook whose
-  attestations it reads. Attestations of different versions of this rulebook share the `docType`.
-  A Wallet Unit selects a system whose rulebook names the version of its attestation.
+  attestations it reads, and the layout it reads. Attestations of different versions of this
+  rulebook share the `docType`. A Wallet Unit selects a system whose rulebook names the version and
+  the layout of its attestation.
 * The registry MUST contain at least one approved circuit that supports every function and
   configuration defined in this document for `mso_mdoc`.
 
@@ -371,7 +479,8 @@ The table lists the systems that this repository specifies.
 
 | System | Proof backends | Source format |
 | :--- | :--- | :--- |
-| [`urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd`](systems/longfellow-nym_auth-0.7.md) | [`longfellow-libzk-v1`](proof_backends/longfellow-libzk-v1.md) | `mso_mdoc`, attestations of version 0.7 |
+| [`urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd`](systems/longfellow-nym_auth-0.7.md) | [`longfellow-libzk-v1`](proof_backends/longfellow-libzk-v1.md) | `mso_mdoc`, decoy-digest layout, attestations of version 0.7 |
+| [`urn:circuits:sha256:` and the SHA-256 of its artifact, to be published](systems/longfellow-nym_auth-0.7-item.md) | [`longfellow-libzk-v1`](proof_backends/longfellow-libzk-v1.md) | `mso_mdoc`, item layout, attestations of version 0.7 |
 | [`urn:mms:bbs-cd:nym_auth:v1`](systems/bbs-cd-nym_auth-v1.md) | [`bbs-cd-plugins-v0.1`](proof_backends/bbs-cd-plugins-v0.1.md) | `bbs_cd` |
 
 ---
