@@ -77,8 +77,8 @@ an mdoc value digest. `alg` defines the form of the opening.
 Parameters:
 
 * `alg`: REQUIRED. The commitment function, which computes the commitment from the opening. This
-  specification defines `sha-256` (Section 4.1.1) and `aes-128` (Section 4.1.2). The specification
-  of a Credential's type MAY define further values.
+  specification defines `sha-256` (Section 4.1.1) and `aes-128` (Section 4.1.2). The location's
+  specification (below) MAY define further values.
 * `path`: CONDITIONAL. Claims path pointer (Appendix C of [OpenID4VCI]) that selects exactly one
   claim: the claim that holds the commitment. In a CBOR-based Credential, such as `mso_mdoc`, the
   claim is a byte string holding the commitment. In a JSON-based Credential, such as `dc+sd-jwt`,
@@ -95,6 +95,10 @@ Parameters:
 An entry has exactly one of `path` and `value_digest`. Its location is the claim at `path`, or the
 value digest at `value_digest`.
 
+The location's specification is the specification that defines the claim or the value digest at
+the location. For an mdoc, it is the specification of the namespace. It may differ from the
+specification of the Credential's type.
+
 A Wallet treats an entry whose `alg` it does not recognize as an entry of an unrecognized type.
 
 Checks:
@@ -102,8 +106,8 @@ Checks:
 * **From the Credential Issuer.** The Wallet MUST check the `opening` against the commitment that
   the entry's location holds in the Credential the entry accompanies, as `alg` defines.
 * **From the Wallet.** The Credential Issuer MUST check that `commitment` has the output length of
-  `alg` for the Credential's type. It writes `commitment` at the entry's location. After issuance,
-  the Wallet MUST check that this location holds its commitment.
+  `alg` that the location's specification defines. It writes `commitment` at the entry's location.
+  After issuance, the Wallet MUST check that this location holds its commitment.
 
 Entries sent by the Wallet MAY travel in a Key Attestation.
 
@@ -124,10 +128,10 @@ AES-128-Enc(k, m_1) ‖ … ‖ AES-128-Enc(k, m_n)
 `AES-128-Enc(k, b)` is the AES-128 block cipher [FIPS-197] on one block `b` under the key `k`, with
 no mode of operation.
 
-* The specification of the Credential's type defines the length and the content of `m`. It MUST fix
-  at least one block of `m` to a constant.
+* The location's specification defines the length and the content of `m`. It MUST fix at least one
+  block of `m` to a constant.
 * The Wallet checks an `opening` by decrypting the commitment with it. The `m` it obtains MUST hold
-  the constant blocks that the specification of the Credential's type defines.
+  the constant blocks that the location's specification defines.
 * A Wallet recognizes `aes-128` in an entry only when it knows these constant blocks.
 
 ## 4.2 `claim_value`

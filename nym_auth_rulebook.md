@@ -113,9 +113,9 @@ The namespace of `bsc` and `psc` MUST be `eu.nym_auth.v1` in both layouts. In th
 layout, the `docType` MUST be `eu.europa.ec.eudi.nym_auth.1`. In the item layout, the `docType` is
 that of the credential.
 
-> **NOTE:** The namespace is short on purpose. With 9 to 14 characters, the first holder-specific
-> byte of the `issuerAuth` `Sig_structure` lies after its first two SHA-256 blocks, and the whole
-> structure fits in six blocks (Compact profile).
+> **NOTE:** In the decoy-digest layout, the namespace is short on purpose. With 9 to 14 characters,
+> the first holder-specific byte of the `issuerAuth` `Sig_structure` lies after its first two
+> SHA-256 blocks, and the whole structure fits in six blocks (Compact profile).
 
 ## Item layout
 
@@ -139,11 +139,12 @@ The credential may be any `mso_mdoc`. It may have:
 
 A PID that also carries `bsc` and `psc` is an attestation in the item layout.
 
-These rules of the compact profile hold in the item layout too:
+The item layout has these rules:
 
-* `validityInfo` values MUST have the form `YYYY-MM-DDTHH:MM:SSZ`;
+* `validityInfo` values MUST have the form `YYYY-MM-DDTHH:MM:SSZ`, as in the compact profile;
 * the device key and the Document Signer key MUST be P-256 keys;
-* `deviceKey` MUST hold y in compressed form: `true` if y is odd, `false` if y is even.
+* `deviceKey` MUST hold exactly the labels 1, −1, −2 and −3;
+* y, at label −3, is a 32-byte `bstr` or a boolean.
 
 Approved circuits for this layout MUST accept any encoding of the MSO, and of these two data
 elements, that conforms to ISO/IEC 18013-5. A system rulebook gives the largest `Sig_structure` and
@@ -159,12 +160,15 @@ private, because public positions reveal the issuer's MSO layout and fingerprint
 
 ### Issuer duties
 
-An issuer whose Document Signer keys a Verifier trusts for `nym_auth` follows these rules. They
-apply to every credential it signs, whatever its type:
+A Verifier lists in its trust configuration the issuers that it trusts for each system. These
+duties bind every issuer that a Verifier lists for an item-layout system. They apply to every
+credential that such an issuer signs, whatever its type. An issuer listed for the decoy-digest
+layout alone keeps the duties of the rest of this rulebook.
 
-1. It MUST encode the MSO and the `bsc` and `psc` items as well-formed CBOR (RFC 8949), in
+1. It MUST encode the MSO and every `IssuerSignedItem` as well-formed CBOR (RFC 8949), in
    conformance with ISO/IEC 18013-5. Every data item MUST have definite length and the shortest
-   head: the preferred serialization of RFC 8949, Section 4.2.1. ISO/IEC 18013-5 requires this.
+   head: the preferred serialization of RFC 8949, Section 4.1. ISO/IEC DIS 18013-5:2025 requires
+   this. ISO/IEC 18013-5:2021 requires it for integers and lengths.
 
    ISO/IEC 18013-5:2021, 8.1 states three rules:
    * "integers (major types 0 and 1) shall be as small as possible;"
@@ -174,24 +178,26 @@ apply to every credential it signs, whatever its type:
    ISO/IEC DIS 18013-5:2025, 8.3 states: "The first two restrictions of core deterministic encoding
    as defined in section 4.2.1 of RFC 8949 shall be implemented. These are the requirements related
    to preferred serialization and indefinite-length items."
-
-   The 2021 rules name integers and lengths. Rule 1 also gives tags the shortest head, as
-   preferred serialization does.
 2. It MUST issue at most one `bsc` item and one `psc` item per credential, over all namespaces.
 3. It MUST NOT sign a data element named `bsc`, in any namespace, whose value it did not compute
    under this rulebook.
 4. Every data element named `psc` that it signs, in any namespace, MUST hold 32 zero bytes or the
    `psc` it accepted for the subject (One `psc` per subject).
-5. It MUST NOT sign an MSO that holds a value the holder chose, other than the device key. The
-   `psc` of the decoy-digest layout is the one exception.
-6. It MUST NOT sign an MSO that holds a `tdate` other than the values of `signed`, `validFrom`,
-   `validUntil` and `expectedUpdate` in `validityInfo`.
+5. It MUST NOT sign a `Sig_structure` that holds a value the holder chose, other than the x- and
+   y-coordinates of the device key. The `psc` of the decoy-digest layout is the one exception. A
+   `Sig_structure` holds the protected header and the MSO.
+6. It MUST NOT sign a `Sig_structure` that holds a `tdate` other than the values of `signed`,
+   `validFrom`, `validUntil` and `expectedUpdate` in `validityInfo`.
 7. Its Document Signer keys MUST sign MSOs only.
+8. Every `bsc` that it signs for a subject MUST commit to one `secret_seed` and to the birth date
+   that it verified for the subject. This holds over all the credentials that it issues.
 
 A circuit for this layout validates no CBOR structure and checks none of these rules. In particular,
 it does not check that `bsc` and `psc` are unique. The issuer carries these duties. The Verifier
-relies on them through its trust in the issuer. Its trust configuration for `nym_auth` MUST list
-only issuers that follow them.
+relies on them through its trust in the issuer:
+
+* A Verifier MUST list for an item-layout system only issuers that follow these duties.
+* For a proof of an item-layout system, it MUST validate `issuer_key_set` against that list.
 
 ### Differences from the decoy-digest layout
 
@@ -201,13 +207,14 @@ only issuers that follow them.
 | `IssuerSigned` | `nameSpaces` and `issuerAuth` | `issuerAuth` alone |
 | `docType` | any | `eu.europa.ec.eudi.nym_auth.1` |
 | Encoding | any that conforms to ISO/IEC 18013-5 | the compact profile |
+| y of `deviceKey` | a 32-byte `bstr` or a boolean | a boolean |
+| Issuer duties | Issuer duties above, and the rest of this rulebook | the rest of this rulebook |
 | What a reader verifies | `issuerAuth`, and the digest of each data element it receives | `issuerAuth`; it finds no data elements |
 | What a circuit reads | values at private positions | fields at fixed offsets |
 | Location of the commitments in Credential Auxiliary Data | `path` | `value_digest` |
 | Presentation in other formats | the other data elements, for a `docType` other than `eu.europa.ec.eudi.nym_auth.1` (Non-disclosure) | none |
 
-Both layouts share the namespace, the device key form, the digest algorithm, the validity rules and
-the functions.
+Both layouts share the namespace, the digest algorithm, the validity rules and the functions.
 
 ## Decoy-digest layout
 
@@ -307,6 +314,10 @@ the `alg` `aes-128`, with these keys `k` and messages `m`. The issuer sends `sec
 | `bsc` | `secret_seed` | `"nym/b"` ‖ 0x01 ‖ `birth_date` ‖ `"nym/b"` ‖ 0x02 ‖ 0x00×10 |
 | `psc` | `private_seed` | `"nym/p"` ‖ 0x01 ‖ 0x00×10 ‖ `"nym/p"` ‖ 0x02 ‖ 0x00×10 |
 
+This rulebook specifies the namespace `eu.nym_auth.v1`. It fixes the length and the constant blocks
+of `bsc` and `psc` for Credential Auxiliary Data, in every Credential that carries them, whatever
+its type.
+
 An issuer of the `mso_mdoc` form MUST announce these entries in its Credential Configuration. In
 the decoy-digest layout, they locate the commitments by `value_digest`:
 
@@ -395,7 +406,15 @@ Every `nym_auth` proof, whatever its `_req` items, shows:
 4. **Session:** the proof is bound to the session (Binding).
 5. **Items:** every item of `_req` holds, with the parameters the Verifier sent.
 
-The Verifier learns `results`, `issuer_key_set` and `proof_time`. The following MUST stay private:
+A proof in the item layout does not establish the credential's `docType`.
+
+The Verifier learns `results`, `issuer_key_set` and `proof_time`. It also learns two facts from the
+exchange:
+
+* the `docType` that its query names, which the device signature binds (Binding);
+* the layout, which the `system_id` names (Systems).
+
+The following MUST stay private:
 `secret_seed`, `private_seed`, `prover_input` where it is not a constant, `birth_date`, the
 issuer-signed data and digests, the positions of the values a system reads, the issuer signature,
 the device key and the device signature.

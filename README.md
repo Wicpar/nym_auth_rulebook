@@ -29,8 +29,9 @@ encoding. The schema metadata has version 0.7.0.
 
 `test-vectors/nym_auth_v0.7/` holds `mso_mdoc` attestations of this rulebook in the decoy-digest
 layout, with their openings, sessions and device responses. `test-vectors/nym_auth_v0.7_item/` holds
-attestations in the item layout, with their openings, sessions and device responses. It also holds
-instances of the item-layout statement, honest and cheating, in `statements.json`.
+attestations in the item layout, with their openings, sessions and device responses. Its
+`statements.json` holds instances of the item-layout statement: honest ones, cheats, and non-vectors
+that an issuer rule closes.
 `test-vectors/nym_auth_mdoc/` holds attestations of rulebook 0.5 at `82d503c`: `bsc` and `psc` as
 `IssuerSignedItem`s, with a SHA-256 `bsc`. The sessions of the three directories use the nonce
 `n-0S6_WzA2Mj` of rulebook 0.7's example. The example in `nym_auth_rulebook.md` uses a 22-byte

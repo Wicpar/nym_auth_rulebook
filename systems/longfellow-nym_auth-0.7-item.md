@@ -50,11 +50,13 @@ This system forms no usable pair for an option ([zkp_req](../zkp_req.md), Sectio
 The circuits read credentials in the item layout (nym_auth, Item layout) with these properties:
 
 * `issuerAuth` is a `COSE_Sign1` with ES256, and the Document Signer key is a P-256 key.
-* The device key is a P-256 key.
+* The device key is a P-256 `COSE_Key` with exactly the labels 1, −1, −2 and −3. Its y is a 32-byte
+  `bstr` or a boolean.
 * The issuer's `Sig_structure` S has at most L_S,max bytes.
 * The `bsc` item and the `psc` item have at most L_I,max bytes each.
 * Every data item of the MSO, I_b and I_p has its shortest head (nym_auth, Item layout, issuer
   rule 1).
+* The point R of each ECDSA signature has x(R) = r. A signature with x(R) = r + n cannot be proven.
 
 L_S,max and L_I,max are to be published with the artifact (Section 8). The Wallet rejects any
 other credential with `credential_form`.
@@ -130,7 +132,8 @@ Besides Sections 5 and 6, the hash circuit proves the checks of Section 4.1, and
 * m_1 … m_4 are e and the x at p_x of S, and the tags hold.
 
 Both circuits check the tags, so they read the same e and x. The statement holds no `docType` and
-no namespace. e2 binds the query's `doctype_value` (Section 5).
+no namespace. e2 binds the query's `doctype_value` (Section 5). The proof does not establish the
+credential's `docType`.
 
 The Verifier verifies `zk_proof` as `longfellow-libzk-v1` defines, with the parameters of
 Section 3 and the slots above.
@@ -153,8 +156,14 @@ The prover supplies the position of each value the circuit reads, as a private i
 The positions MUST stay private. Public positions reveal the issuer's MSO layout and fingerprint
 the credential. So a cheating prover chooses every position (Section 4.2).
 
-The circuit parses no CBOR. It hashes S, I_b and I_p, each at the length the prover supplies.
-It keeps these checks, each with the attack it stops and the vector of Section 4.3 that shows it:
+Nothing public depends on the positions, or on the lengths of S, I_b and I_p. The proof has the
+same size for every credential. A credential above L_S,max or L_I,max gives `access_denied`, which
+the Verifier cannot tell from a refusal by the User.
+
+The circuit parses no CBOR. It hashes S, I_b and I_p at the lengths that the prover supplies, at
+most L_S,max and L_I,max. Each hash constrains the padding and the block count of FIPS 180-4 at its
+length. The circuit keeps these checks, each with the attack it stops and the vector of Section 4.3
+that shows it:
 
 | # | Check | Attack it stops |
 | :-- | :-- | :-- |
@@ -175,13 +184,13 @@ head fails its check (`long_head_at_validUntil`).
 Every other well-formedness property of S, I_b and I_p is the issuer's duty (nym_auth, Item
 layout). The circuit does not validate the CBOR structure. It does not check that `bsc` and `psc`
 are unique either. The issuer carries these duties, and the Verifier relies on them through its
-trust in the issuer.
+trust in the issuer. The Verifier lists for this system only issuers that follow them (Section 6).
 
 ### 4.2 Soundness
 
-A cheating prover holds a credential that a trusted issuer signed. It chooses the whole witness,
-the positions included. This section takes each value that the circuit reads. It shows what the
-prover gains by pointing elsewhere. Each claim rests on one of these:
+A cheating prover holds a credential that an issuer listed for this system signed (Section 6). It
+chooses the whole witness, the positions included. This section takes each value that the circuit
+reads. It shows what the prover gains by pointing elsewhere. Each claim rests on one of these:
 
 * **A hash:** a window that is no real digest needs a SHA-256 preimage, about 2^256 work.
 * **Label bytes inside issuer-signed data:** a match elsewhere happens only by chance.
@@ -197,21 +206,31 @@ I_b for these windows only:
 
 1. The digest of an item that the issuer signed. Checks 4 and 5 then make I_b an item named
    `bsc`.
-2. A value that the holder chose. In an item-layout MSO, issuer rule 5 leaves the device key's x
-   as the only one. Check 10 needs the discrete logarithm of x. A known item with x as its
-   digest then needs a SHA-256 preimage of x.
+2. A value that the holder chose. Issuer rule 5 leaves the device key's coordinates as the only
+   ones in S. Checks 3, 6 and 10 need three windows in three roles: two known digests, and the x
+   of a key with a known discrete logarithm. The coordinates fix one point, so they fill one role
+   at most. A coordinate that is a known digest belongs to a point whose discrete logarithm nobody
+   knows.
 3. The `psc` digest of a decoy-digest MSO, which the holder chose. The paragraph on I_p shows that
    checks 6 and 7 stop this case.
 
 Any other window needs a SHA-256 preimage (`fake_item_at_window`).
 
+Without rule 5, two values that the holder chose would fill both digest roles. A `kid` that the
+holder chose in the `deviceKey` is one way (`device_key_kid_windows`, a non-vector). Two value
+digests that the wallet supplied are another (`two_holder_value_digests`, a non-vector). An issuer
+listed for the decoy-digest layout alone may sign such MSOs. Its keys stay outside the
+`issuer_key_set` of this system.
+
 **The identifier at p_ib.** In a well-formed item (issuer rule 1), the key `elementIdentifier` holds
 the 17 bytes `'elementIdentifier'`. Check 4 admits one occurrence, so the bytes of check 5 are that
-key. The head 63 then fixes the identifier to the 3-character text string `"bsc"`. Without check 4, the holder can
-place the bytes and a commitment inside another item's value. A portrait that the holder supplies
-is an example (`identifier_in_holder_value`). Check 5 refuses every item with another identifier,
-the `psc` item included (`other_item_digest`). The holder chooses the value of `psc`, so it can
-send a `bsc` commitment as its `psc`.
+key. The head 63 then fixes the identifier to the 3-character text string `"bsc"`. Without check 4,
+the holder can place the bytes and a commitment inside another item's value. A portrait that the
+holder supplies is an example (`identifier_in_holder_value`). Issuer rule 1 covers every item. A key
+of indefinite length would split the 17 bytes. A value that the holder supplied would then hold
+their only copy (`indefinite_key_in_other_item`, a non-vector). Check 5 refuses every item with
+another identifier, the `psc` item included (`other_item_digest`). The holder chooses the value of
+`psc`, so it can send a `bsc` commitment as its `psc`.
 
 The 17 bytes can occur by chance in the `random` of an honest `bsc` item. For a `random` of R
 bytes, the chance is at most (R − 16)·2^-136, which is 2^-132 for R = 32. Check 4 then refuses the
@@ -225,8 +244,8 @@ key for them takes a search of about 2^128 AES evaluations.
 **The `psc` item at p_dp and p_ip.** This system opens no `psc`. Checks 6 and 7 stop a decoy-digest
 MSO from passing as an item-layout MSO:
 
-* An issuer trusted for nym_auth signs decoy-digest MSOs too. Their `psc` digest is a window that
-  the holder chose (issuer rule 5).
+* An issuer listed for this system may sign decoy-digest MSOs too. Their `psc` digest is a window
+  that the holder chose (issuer rule 5).
 * The holder can choose it as SHA-256 of a fake `bsc` item over its own key and birth date. Check 3
   accepts that window.
 * Check 6 needs a second window: SHA-256(I_p). Check 4 admits one `'elementIdentifier'` in I_b,
@@ -241,30 +260,38 @@ circuit needs three: a key for check 10, and digests for checks 3 and 6. One win
 both a known key and a known digest. That needs a discrete logarithm or a SHA-256 preimage. So a
 decoy-digest MSO fails whichever role the holder gives each window.
 
+Check 7 counts no occurrences, so a value that the holder supplied may serve as I_p. The prover
+gains nothing: this system reads no `psc` value, and I_p only excludes decoy-digest MSOs.
+
 An item-layout MSO cannot pass as a decoy-digest MSO either. The decoy-digest system reads `bsc` at
 the place of a digest, which is a SHA-256 output. Its opening needs the key search of 2^128 AES
 evaluations.
 
 **The device key's x at p_x.** Check 10 needs the private key of (x, y). Issuer rule 5 leaves the
-device key as the only value in an item-layout MSO that the holder chose. A window with a known
-discrete logarithm needs bytes that the prover chose. So x is the device key's x
-(`digest_window_as_device_x`). A label check before x would stop no further attack, so the circuit
-has none. The circuit takes y as a private input, and the curve equation limits it to the two points
-with that x. A signature under (x, −y) needs the private key −d, which only the holder of d has.
+device key's coordinates as the only values in S that the holder chose. The `deviceKey` holds no
+other label (nym_auth, Item layout). A window with a known discrete logarithm needs bytes that the
+prover chose. So x is the device key's x (`digest_window_as_device_x`). A label check before x
+would stop no further attack, so the circuit has none. The circuit takes y as a private input,
+whatever its form in the `deviceKey`. The curve equation limits y to the two points with that x. A
+signature under (x, −y) needs the private key −d, which only the holder of d has.
 
 **`validFrom` and `validUntil` at p_f and p_u.** Checks 8 and 9 put the key and the heads of the
-tag and the text string before the 20 characters. In a well-formed MSO (issuer rule 1), these label
-bytes can lie in four places:
+tag and the text string before the 20 characters. In S (issuer rule 1), these label bytes can lie
+in four places:
 
 * Before a date of `validityInfo`. Only the key `validFrom` matches check 8, and only the key
   `validUntil` matches check 9.
-* Before a date elsewhere in the MSO. Issuer rule 6 forbids such a date. A text string that ends
-  in `'validUntil'` would otherwise match too.
+* Before a date elsewhere in S, in the protected header or in the MSO. Issuer rule 6 forbids such a
+  date (`protected_header_validUntil`, a non-vector). Without it, a text string that ends in
+  `'jvalidUntil'` or `'ivalidFrom'` would match too, because 6A is `j` and 69 is `i`.
 * Inside a text string: never, because the byte C0 is never valid in UTF-8.
-* Inside a byte string. Issuer rule 5 leaves the device key as the only one that the holder chose.
-  Digests and x are uniformly distributed, so a match there happens by chance.
+* Inside a byte string. Issuer rule 5 leaves the device key's coordinates as the only ones that the
+  holder chose. A `kid` that the holder chose could hold a label and a later date
+  (`device_key_kid_validUntil`, a non-vector). Digests and coordinates are uniformly distributed, so
+  a match there happens by chance.
 
-The chance of a match at one offset of random bytes:
+The table gives the chance of a match at one offset of random bytes. Over S, the chance is at most
+L_S,max times as large. The last column takes L_S,max = 65,536 as an example.
 
 | Label | Bytes | Chance per offset | Over 65,536 offsets |
 | :-- | --: | --: | --: |
@@ -274,15 +301,15 @@ The chance of a match at one offset of random bytes:
 The key texts separate the two bounds from `signed` and `expectedUpdate` (`signed_as_validFrom`,
 `expectedUpdate_as_validUntil`).
 
-**The cross-namespace case.** An issuer trusted for nym_auth may sign an item named `bsc` in another
-namespace. The circuit reads no namespace, so check 5 accepts that item.
+**The cross-namespace case.** An issuer listed for this system may sign an item named `bsc` in
+another namespace. The circuit reads no namespace, so check 5 accepts that item.
 
 * **A value that the holder did not choose.** The opening needs the key search of 2^128 AES
   evaluations, because the second block of each commitment is constant. `"nym/b"` and `"nym/p"`
   also separate `bsc` from `psc`: a `psc` opens as `bsc` only after the same key search.
 * **A value that the holder chose.** The holder computes a valid commitment over a key and a birth
-  date of its choice. The domain separation does not stop it. Issuer rule 3 closes the case. An
-  issuer trusted for nym_auth signs no `bsc` value that it did not compute under this rulebook
+  date of its choice. The domain separation does not stop it. Issuer rule 3 closes the case. A
+  listed issuer signs no `bsc` value that it did not compute under this rulebook
   (`foreign_namespace_bsc`, a non-vector).
 * **An item named `psc`.** The holder supplies `psc` by design, so domain separation adds nothing.
   This system reads no `psc` value. For a system that opens `psc`, a second `psc` from one issuer
@@ -295,6 +322,12 @@ issuer carry the rest.
 birth dates. The circuit does not check uniqueness. Issuer rule 2 forbids two items. The Verifier
 relies on that rule through its trust in the issuer.
 
+**Other credentials of the issuer.** The proof does not establish the credential's `docType`. A
+holder may therefore prove over another credential of a listed issuer, such as a loyalty credential
+for a query that names a PID. Issuer rule 8 makes every `bsc` of a subject commit to one
+`secret_seed` and to the verified birth date. The proof then states the same facts about the
+subject, whichever credential it reads (`other_credential_type_for_pid_query`, a non-vector).
+
 **Reads after S.** The prover places S in a buffer of L_S,max bytes. Bytes after the length of S
 are no input of e. Check 2 keeps every read inside S (`read_beyond_sig_structure`).
 
@@ -303,7 +336,9 @@ are no input of e. Check 2 keeps every read inside S (`read_beyond_sig_structure
 `test-vectors/nym_auth_v0.7_item/verify_nym_auth_v07_item.py` implements the statement of this
 section. It takes the positions as private inputs. `test-vectors/nym_auth_v0.7_item/statements.json`
 holds its instances. The cheat vectors use bytes that the test issuer signed, with the prover's
-positions and witness.
+positions and witness. The reference statement takes L_S,max and L_I,max as parameters. It leaves
+them unbounded until they are published. Its SHA-256 applies the padding of FIPS 180-4 at the length
+of its input.
 
 | Instance | Credential | Expected |
 | :-- | :-- | :-- |
@@ -321,9 +356,17 @@ positions and witness.
 | `read_beyond_sig_structure` | `item_iso` | refused by check 2 |
 | `long_head_at_validUntil` | `long_head` | refused by check 9 |
 | `foreign_namespace_bsc` | `foreign_bsc` | accepted; a non-vector, closed by issuer rule 3 |
+| `protected_header_validUntil` | `protected_header` | accepted; a non-vector, closed by issuer rule 6 |
+| `device_key_kid_windows` | `kid_windows` | accepted; a non-vector, closed by issuer rule 5 |
+| `device_key_kid_validUntil` | `kid_validUntil` | accepted; a non-vector, closed by issuer rule 5 |
+| `two_holder_value_digests` | `two_holder_digests` | accepted; a non-vector, closed by issuer rule 5 |
+| `indefinite_key_in_other_item` | `indefinite_key` | accepted; a non-vector, closed by issuer rule 1 |
+| `other_credential_type_for_pid_query` | `other_type` | accepted; a non-vector, closed by issuer rule 8 |
 
 The verifier checks the reason of each refusal. It also runs each cheat vector without its check,
-and the statement then accepts. So each check alone stops its case.
+and the statement then accepts. So each check alone stops its case. For each credential, the
+verifier finds the issuer rules that it breaks. Each non-vector's credential breaks the rule that
+closes it. The honest credentials break none.
 
 ## 5. Session binding
 
@@ -337,6 +380,7 @@ e2                        = SHA-256(CBOR(message))
 
 * `doctype` is the query's `doctype_value`. The Wallet answers with a credential of that
   `docType`. The MSO's `docType` stays outside the statement.
+* The proof does not establish the credential's `docType` (Section 4.2).
 * The device signature is the `deviceSignature` of nym_auth, Binding. `message` is its COSE
   `Sig_structure` (RFC 9052, Section 4.4), with the protected header `{1: -7}` and empty external
   AAD.
@@ -360,8 +404,8 @@ e2                        = SHA-256(CBOR(message))
   curve is `prime256v1`.
 * The signature circuit proves the ECDSA signature of `issuerAuth` on e under Q.
 * The Verifier validates that certificate against its trust configuration at its own clock.
-* That trust configuration lists only issuers that follow the issuer duties of nym_auth, Item
-  layout.
+* The Verifier validates it against the issuers that it lists for this system. Each of them
+  follows the issuer duties of nym_auth, Item layout.
 
 ## 7. Witness
 
@@ -407,6 +451,8 @@ The Wallet and Verifier apps use these artifacts.
 * An app MAY obtain an artifact from any source: built in, local storage, or a web location.
 * Before use, the app MUST check the artifact's size and SHA-256 against the table below.
 * The app MUST refuse an artifact that does not match.
+* An app SHOULD obtain the artifacts before, and independent of, any presentation. A fetch at the
+  time of a presentation tells the host which system the app uses, and when.
 
 | Artifact | SHA-256 | Bytes |
 | :-- | :-- | --: |
