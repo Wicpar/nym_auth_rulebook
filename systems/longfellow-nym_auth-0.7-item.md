@@ -156,8 +156,10 @@ The prover supplies the position of each value the circuit reads, as a private i
 The positions MUST stay private. Public positions reveal the issuer's MSO layout and fingerprint
 the credential. So a cheating prover chooses every position (Section 4.2).
 
-Nothing public depends on the positions, or on the lengths of S, I_b and I_p. The proof has the
-same size for every credential. A credential above L_S,max or L_I,max gives `access_denied`, which
+Nothing public depends on the positions, or on the lengths of S, I_b and I_p. The proof's size
+does not depend on the credential. It varies by a few hundred bytes with the transcript, because
+the number of Merkle nodes depends on the opened columns. A credential above L_S,max or L_I,max
+gives `access_denied`, which
 the Verifier cannot tell from a refusal by the User.
 
 The circuit parses no CBOR. It hashes S, I_b and I_p at the lengths that the prover supplies, at
