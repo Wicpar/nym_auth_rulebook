@@ -448,8 +448,8 @@ It computes E, C, H and e2 as the Verifier does.
    * the birth date lies in [E, C];
    * the device signature verifies under the MSO's device key.
 2. It decodes S, I_b and I_p, and takes the positions of Section 4.1 from them.
-3. It builds both input vectors. Section 8 gives each circuit's number of inputs. The hash
-   circuit's private inputs are:
+3. It builds both input vectors. Section 7.1 gives their layout and the number of each kind of
+   input. The hash circuit's private inputs are:
    * the 208 bits of `secret_seed` ‖ `birth_date`;
    * S, I_b and I_p, with their lengths;
    * the positions of Section 4.1;
@@ -465,6 +465,286 @@ It computes E, C, H and e2 as the Verifier does.
    * y;
    * the advice of the two ECDSA verifications: the issuer's over e and the device's over e2.
 4. It proves as `longfellow-libzk-v1` defines, with the parameters of Section 3.
+
+### 7.1 Witness layout
+
+Every Wallet builds both input vectors in this one layout, for every credential. The layout holds
+for the circuits of Section 8: hash circuit id
+`a1a02a21527ac5435dec296842084c925dd27f39e9b396911a8ca0d21b9bda52`, signature circuit id
+`55cd9b6e515df83d215409818655dacc78e4520f7895e758108054a57f11a344`. The private slots follow the
+public slots of Section 4. Section 4 gives the encodings of elements, bits and bytes.
+
+#### Notation
+
+* B_S = 128 and B_I = 3 are the caps in SHA-256 blocks: L_S,max = 64 B_S − 9 and
+  L_I,max = 64 B_I − 9.
+* bits(X) of a byte string X puts bit j of byte d at offset 8d + j.
+* bits_n(v) of an integer v is its n low bits, the least significant first.
+* bits(W) of a 32-bit word W puts bit i of W at offset i.
+* X[i..j] is bytes i to j − 1 of X.
+* x^n for a negative n is the inverse of x^(−n) in GF(2^128).
+* e = SHA-256(S), as a big-endian integer.
+* x is the device key's x-coordinate: the 32 bytes at p_x of S, as a big-endian integer.
+* y is the device key's y-coordinate. A boolean y in the `deviceKey` names the parity of y: true is
+  odd.
+* Q = (x_Q, y_Q) is the issuer key. G is the P-256 base point, n its order, p the field prime and
+  b the curve constant.
+* (r_I, s_I) is the issuer signature and (r_D, s_D) the device signature, each as two integers.
+* q_b = p_ib − 18 is the offset of `'elementIdentifier'` in I_b.
+
+##### Buffers
+
+A message M of L bytes with a cap of B blocks has a buffer 𝔅(M) of 64 B bytes:
+
+1. M;
+2. the byte 80;
+3. zero bytes up to the last 8 bytes of block f = ⌊(L + 8) / 64⌋;
+4. 8 L as a 64-bit big-endian integer, which ends block f;
+5. zero bytes up to 64 B bytes.
+
+Items 1 to 4 are the padded message of FIPS 180-4, Section 5.1.1. Every credential of Section 2
+has L + 9 ≤ 64 B. 𝔅_S is 𝔅(S) with B = B_S. 𝔅_b is 𝔅(I_b) and 𝔅_p is 𝔅(I_p), each with B = B_I. A
+position of Section 4.1 is an offset into the buffer of its message.
+
+The byte 80 sits at offset o = L mod 64 of block l = ⌊L / 64⌋.
+
+##### Packing
+
+pack(c_0, …, c_{4k−1}) maps 4k bits to k GF(2^128) elements. Element i is
+c_{4i} β_0 + c_{4i+1} β_1 + c_{4i+2} β_2 + c_{4i+3} β_3. The elements β_0 to β_3 are the first four
+entries of Longfellow's Cantor basis of GF(2^128): `CANTOR_BASIS` in `rust/core/algebra/src/proto.rs`
+of google/longfellow-zk at `61a8a735964d1b22bccf79bf14ef6767249cdf92`. Take them from that table.
+The plain recurrence β_(i−1) = β_i² + β_i gives another β_3, and a witness packed with it fails.
+
+| | Element |
+| :-- | :-- |
+| β_0 | `00000000000000000000000000000001` |
+| β_1 | `295AC0B1F4731AF9676AAC9FA4B20B08` |
+| β_2 | `A2134422CD4054C9FF1099C31BBE8F22` |
+| β_3 | `500317BD159D73BB34D2F7FBA603E341` |
+
+An element is written here as a 128-bit integer in hexadecimal. Bit i is the coefficient of x^i.
+
+#### Hash circuit: private slots 267 to 271,315
+
+| Slots | Elements | Group |
+| :-- | --: | :-- |
+| 267–474 | 208 | H1. the opening |
+| 475–66,651 | 66,177 | H2. S |
+| 66,652–68,578 | 1,927 | H3. I_b |
+| 68,579–70,505 | 1,927 | H4. I_p |
+| 70,506–72,049 | 1,544 | H5. the bytes read at the positions |
+| 72,050–72,124 | 75 | H6. the positions in S |
+| 72,125–72,218 | 94 | H7. the validity differences |
+| 72,219–72,245 | 27 | H8. the positions in I_b and I_p |
+| 72,246–72,299 | 54 | H9. the age differences |
+| 72,300–269,547 | 197,248 | H10. the SHA-256 traces |
+| 269,548–270,955 | 1,408 | H11. the AES trace |
+| 270,956–270,959 | 4 | H12. m_1 … m_4 |
+| 270,960–270,963 | 4 | H13. a_1 … a_4 |
+| 270,964–271,315 | 352 | H14. the hints of check 4 |
+
+The subfield boundary is slot 270,956. Every element before it is a bit or a packed element. Each
+lies in the subfield GF(2^16) of GF(2^128): the GF(2)-span of Longfellow's `GF2_16_BASIS_V1`.
+
+```
+00000000000000000000000000000001  5C5971877501D4B8F1871E01B64FDA4C
+8BB99658EAF2CAE0A6E310FB6E176EA8  B61E08DA12F9665C3F8DE8A2F9FF7EED
+A76C2E634C6483AE9BA3282087A3F827  54944FF4A5269CEDF7AF4E93629F689E
+5439ECFD75A950D8D0765F1873309B88  49ECDFBE06777B02E566F9FC3D9B58A2
+97A401B733E66A9319AF205497F8E2D0  789FD7793CE7523860E4DBDCE9777814
+AA440B2D4B546256C0F157187ADBC05B  79F2CADB70B6115D222F207D0D8AD9F9
+AE72AF7894CE037DF6D1F84FB66C52B8  D6F226D783D454DB4AF94EF056D28A30
+057D918D494925FC0F37A0A4D91B4220  18D4BBB6833C5AE8B683012350E55753
+```
+
+Groups H12 to H14 hold full-field elements.
+
+**H1. The opening.** bits(`secret_seed` ‖ `birth_date`): 128 + 80 bits.
+
+**H2, H3, H4. A message.** S, I_b and I_p each give these elements, in this order:
+
+| Part | Elements | Value |
+| :-- | --: | :-- |
+| digest | 256 | bits(SHA-256(M)) |
+| one-hot of o | 64 | ε_i = 1 if i = o, else 0, for i = 0 … 63 |
+| suffix of o | 64 | γ_i = 1 if i ≥ o, else 0, for i = 0 … 63 |
+| one-hot of l | B | η_k = 1 if k = l, else 0, for k = 0 … B − 1 |
+| suffix of l | B + 1 | π_k = 1 if k > l, else 0, for k = 0 … B |
+| buffer | 512 B | bits(𝔅(M)) |
+
+S gives 256 + 64 + 64 + 128 + 129 + 65,536 = 66,177 elements. Each item gives
+256 + 64 + 64 + 3 + 4 + 1,536 = 1,927.
+
+**H5. The bytes read at the positions.** These are the bits of six byte strings, in this order:
+
+| Bytes | Count | Elements |
+| :-- | --: | --: |
+| 𝔅_S[p_db .. p_db + 32] | 32 | 256 |
+| 𝔅_S[p_dp .. p_dp + 32] | 32 | 256 |
+| 𝔅_S[p_x .. p_x + 32] | 32 | 256 |
+| 𝔅_S[p_f − 12 .. p_f + 20]: the label `69 'validFrom' C0 74` and the date | 32 | 256 |
+| 𝔅_S[p_u − 13 .. p_u + 20]: the label `6A 'validUntil' C0 74` and the date | 33 | 264 |
+| 𝔅_b[p_vb .. p_vb + 32] | 32 | 256 |
+
+**H6. The positions in S.** These are five offsets of 15 bits each: bits_15(p_db), bits_15(p_dp),
+bits_15(p_x), bits_15(p_f − 12), bits_15(p_u − 13).
+
+**H7. The validity differences.** T is the integer of `proof_time` (Section 4, slot 1). For a
+20-character date t, ν(t) = Σ c_k 10^(13−k) for k = 0 … 13. c_k is the byte value of the k-th digit
+character, at character offsets 0–3, 5–6, 8–9, 11–12, 14–15 and 17–18. Let
+τ = T + 533,333,333,333,328. Then:
+
+* δ_F = (τ − ν(𝔅_S[p_f .. p_f + 20])) mod 2^47;
+* δ_U = (ν(𝔅_S[p_u .. p_u + 20]) − τ) mod 2^47.
+
+The slots hold bits_47(δ_F), then bits_47(δ_U). For a date of digits, δ_F is T minus `validFrom`,
+and δ_U is `validUntil` minus T.
+
+**H8. The positions in I_b and I_p.** These are three offsets of 9 bits each:
+bits_9(p_ib − 18), bits_9(p_ip − 18), bits_9(p_vb). The first and third are offsets in 𝔅_b. The
+second is an offset in 𝔅_p.
+
+**H9. The age differences.** μ = Σ c_k 10^(7−k) for k = 0 … 7. c_k is the byte value of the
+character of `birth_date` at offset 0, 1, 2, 3, 5, 6, 8 and 9, in this order. E and C are those of
+Section 4, slots 260 and 261. Then:
+
+* δ_E = (μ − (E + 533,333,328)) mod 2^27;
+* δ_C = (C + 533,333,328 − μ) mod 2^27.
+
+The slots hold bits_27(δ_E), then bits_27(δ_C). For a date of digits, δ_E is `birth_date` minus E,
+and δ_C is C minus `birth_date`.
+
+**H10. The SHA-256 traces.** These are the traces of 134 compressions, 1,472 elements each:
+
+1. the 128 blocks of 𝔅_S, in slots 72,300–260,715;
+2. the 3 blocks of 𝔅_b, in slots 260,716–265,131;
+3. the 3 blocks of 𝔅_p, in slots 265,132–269,547.
+
+Each buffer's blocks are compressed in order. The first block starts from the initial hash value
+of FIPS 180-4. Each later block starts from the output of the block before it. Every block of the
+buffer is compressed, the zero blocks after block f included. One compression gives 5,888 bits:
+
+| Bits | Value |
+| --: | :-- |
+| 256 | bits of the intermediate hash value after the block: its eight words, each as 4 big-endian bytes |
+| 1,536 | bits(W_16), …, bits(W_63): the message schedule of FIPS 180-4, Section 6.2.2 |
+| 2,048 | bits(e_0), …, bits(e_63): e_t is the working variable e after round t |
+| 2,048 | bits(a_0), …, bits(a_63): a_t is the working variable a after round t |
+
+The compression's 1,472 elements are pack of these 5,888 bits.
+
+**H11. The AES trace.** AES-128 is that of FIPS 197. The trace is 704 bytes. Each byte is the
+inverse of an S-box input in GF(2^8), modulo t^8 + t^4 + t^3 + t + 1. The inverse of 0 is 0. The
+bytes are, in order:
+
+1. 40 bytes from the key expansion of `secret_seed`. For i = 4, 8, …, 40, they are the inverses of
+   RotWord(w[i − 1]): bytes 1, 2, 3 and 0 of w[i − 1].
+2. 160 bytes for each of four encryptions under `secret_seed`. They cover rounds 1 to 10 and state
+   bytes 0 to 15 in each round. State byte k is input byte k of FIPS 197, Section 3.4. Each trace
+   byte is the inverse of its state byte at the start of the round's SubBytes. The four plaintexts
+   are, in order:
+   * `'nym/b'` ‖ 01 ‖ `birth_date`;
+   * `'nym/b'` ‖ 02 ‖ 10 zero bytes;
+   * H[0..16];
+   * H[16..32].
+3. 24 zero bytes.
+
+The slots hold pack(bits(trace)): 1,408 elements.
+
+**H12. m_1 … m_4.** These are the linked values of Section 3: m_1 = e mod 2^128,
+m_2 = e >> 128, m_3 = x mod 2^128 and m_4 = x >> 128. Each is a GF(2^128) element: integer bit i
+is the coefficient of x^i.
+
+**H13. a_1 … a_4.** These are the MAC keys of Section 3: four elements from the CSPRNG, 16 bytes
+each. The signature circuit takes the same keys.
+
+**H14. The hints of check 4.** For t = 0 … 191, ρ(t) is the element whose coefficients of
+x^0 … x^7 are the bits of 𝔅_b[t]. ρ(t) also has x^8 when t ≥ L_b, with L_b the length of I_b.
+λ_k is the element of byte k of `'elementIdentifier'`, for k = 0 … 16. For d = 0 … 175:
+
+* Δ_1(d) = Σ (ρ(d + k) + λ_k) x^(9k), for k = 0 … 13;
+* Δ_2(d) = Σ (ρ(d + 14 + k) + λ_{14+k}) x^(9k), for k = 0 … 2;
+* v(d) = x^(q_b − 16 ⌊d/16⌋) + x^(d mod 16).
+
+The pair (u_d, w_d) satisfies u_d Δ_1(d) + w_d Δ_2(d) = v(d). Its values are:
+
+* if Δ_2(d) ≠ 0, then w_d = v(d) / Δ_2(d) and u_d = 0;
+* if Δ_2(d) = 0 and Δ_1(d) ≠ 0, then u_d = v(d) / Δ_1(d) and w_d = 0;
+* if both are 0, then u_d = w_d = 0.
+
+The slots hold u_0 … u_175, then w_0 … w_175.
+
+#### Signature circuit: private slots 899 to 4,507
+
+Every element is a P-256 base-field element. A bit is the element 0 or 1.
+
+| Slots | Elements | Group |
+| :-- | --: | :-- |
+| 899–1,410 | 512 | S1. the bits of m: bit i of e at slot 899 + i, bit i of x at slot 1,155 + i |
+| 1,411–1,922 | 512 | S2. the bits of the MAC keys: bit j of a_k at slot 1,411 + 128(k − 1) + j |
+| 1,923 | 1 | S3. y |
+| 1,924–3,215 | 1,292 | S4. the issuer verification: V(e, Q, r_I, s_I) |
+| 3,216–4,507 | 1,292 | S5. the device verification: V(e2, (x, y), r_D, s_D) |
+
+The signature circuit has no subfield inputs: its boundary is slot 4,508.
+
+**A verification V(z, K, r, s).** z is the signed digest as a 256-bit big-endian integer.
+K = (x_K, y_K) is the key, and (r, s) is the signature. Let:
+
+* σ = (n − (s mod n)) mod n;
+* u_1 = z s^(−1) mod n and u_2 = r s^(−1) mod n;
+* R = u_1 G + u_2 K, whose x(R) equals r for every signature of Section 2.
+
+Sums of points are affine. A sum at infinity has both coordinates 0. An inverse of 0 is 0.
+V(z, K, r, s) is 1,292 elements:
+
+| Elements | Value |
+| --: | :-- |
+| 256 | bits_256(r) |
+| 256 | bits_256(σ) |
+| 11 | y(R), r^(−1) mod p, σ^(−1) mod p, x(G + K), y(G + K), x(G + R), y(G + R), x(R + K), y(R + K), x(G + R + K), y(G + R + K) |
+| 768 | X, Y and Z of A_0, then of A_1, …, then of A_255 |
+| 1 | x_K^(−2) mod p |
+
+The accumulators A_j are projective points (X : Y : Z) over the base field:
+
+* Γ_0 = (0 : 1 : 0), Γ_1 = G, Γ_2 = K, Γ_3 = G + K, Γ_4 = R, Γ_5 = G + R, Γ_6 = R + K and
+  Γ_7 = G + R + K. Each Γ_i with i ≥ 1 is (x(Γ_i) : y(Γ_i) : 1), with the affine coordinates
+  above.
+* The digit d_j is z_j + 2 r_j + 4 σ_j, with z_j, r_j and σ_j bit j of z, r and σ.
+* A_256 = (0 : 1 : 0), and A_j = Add(Dbl(A_{j+1}), Γ_{d_j}) for j = 255 down to 0.
+
+Dbl and Add are these exact formulas, modulo p, with α = p − 3 and b_3 = 3b mod p.
+
+Dbl(X : Y : Z):
+
+* D_0 = X², D_1 = Y², D_2 = Z², D_3 = 2XY, D_4 = 2XZ, D_5 = 2YZ;
+* D_6 = α D_4 + b_3 D_2, D_7 = D_1 − D_6, D_8 = D_1 + D_6;
+* D_9 = α D_0 − α² D_2 + b_3 D_4, D_10 = 3 D_0 + α D_2;
+* the double is (D_3 D_7 − D_5 D_9 : D_7 D_8 + D_10 D_9 : 4 D_5 D_1).
+
+Add((X_1 : Y_1 : Z_1), (X_2 : Y_2 : Z_2)):
+
+* J_0 = X_1 X_2, J_1 = Y_1 Y_2, J_2 = Z_1 Z_2;
+* J_3 = X_1 Y_2 + X_2 Y_1, J_4 = X_1 Z_2 + X_2 Z_1, J_5 = Y_1 Z_2 + Y_2 Z_1;
+* J_6 = α J_4 + b_3 J_2, J_7 = J_1 − J_6, J_8 = J_1 + J_6;
+* J_9 = 3 J_0 + α J_2, J_10 = b_3 J_4 + α (J_0 − α J_2);
+* the sum is (J_3 J_7 − J_5 J_10 : J_7 J_8 + J_9 J_10 : J_5 J_8 + J_3 J_9).
+
+#### Derived values
+
+Each derived value comes from public data and the credential:
+
+| Value | Formula |
+| :-- | :-- |
+| e | SHA-256(S), a big-endian integer |
+| x, y | the device key's coordinates; x is the 32 bytes at p_x of S |
+| H | SHA-256(`"nym_auth/v1/aes-128/known-offender-matching-ssc"` ‖ 32 zero bytes ‖ `verifier_input`) |
+| e2 | Section 5 |
+| T, E, C | Section 4, slots 1, 260 and 261 |
+| pseudonym | AES-128-Enc(`secret_seed`, H[0..16]) ‖ AES-128-Enc(`secret_seed`, H[16..32]) |
+| t_k | a_k + c m_k in GF(2^128), with c the challenge of Section 3 |
 
 ## 8. Artifacts
 
